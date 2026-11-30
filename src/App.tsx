@@ -11,7 +11,7 @@ import Toolbar from './components/Toolbar';
 
 export default function App() {
   const { viewMode, setDevices, setConnectionToast, transferJob } = useStore();
-  const { setLibrary } = useStore();
+  const { setLibrary, setErrorMessage } = useStore();
 
   useEffect(() => {
     if (!window.stune) return;
@@ -20,6 +20,10 @@ export default function App() {
     window.stune.loadLibraryDb().then((lib: any) => {
       if (lib) {
         setLibrary(lib);
+      }
+      // 破損した DB を退避した／保存を停止した場合はユーザーに知らせる (#44)
+      if (lib?.dbLoadError?.message) {
+        setErrorMessage(lib.dbLoadError.message);
       }
     });
 
@@ -44,7 +48,7 @@ export default function App() {
     });
 
     return cleanup;
-  }, [setDevices, setConnectionToast, setLibrary]);
+  }, [setDevices, setConnectionToast, setLibrary, setErrorMessage]);
 
   return (
     <div className="app">

@@ -83,8 +83,13 @@ export default function Sidebar() {
     if (!window.stune) return;
     setIsScanning(true);
     try {
-      const lib = await window.stune.rescanLibrary();
-      setLibrary(lib);
+      const result = await window.stune.rescanLibrary();
+      setLibrary(result.library);
+      if (result.errors.length > 0) {
+        showError(
+          `次のフォルダを読み込めなかったため、スキャンをスキップしました（登録済みの曲は保持されています）: ${result.errors.join(' / ')}`
+        );
+      }
     } catch (err: any) {
       console.error('Failed to rescan library:', err);
       showError(`再スキャンに失敗しました: ${err?.message || err}`);

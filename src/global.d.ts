@@ -4,7 +4,7 @@ interface STuneAPI {
   // Library DB (persistent JSON storage)
   loadLibraryDb: () => Promise<any | null>;
   addLibraryFolder: (folderPath: string) => Promise<any>;
-  rescanLibrary: () => Promise<any>;
+  rescanLibrary: () => Promise<{ library: any; errors: string[] }>;
   removeLibraryFolder: (folderPath: string) => Promise<any>;
   updateTrackMeta: (
     filePath: string,

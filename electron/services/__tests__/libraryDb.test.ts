@@ -2,11 +2,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 
-// Mock electron
+// Mock electron. userData is overridable so the legacy-migration test can use
+// an isolated parent dir instead of touching shared /tmp/sTune.
+const mockPaths = vi.hoisted(() => ({ userData: '/tmp/stunes-test-userdata' }));
 vi.mock('electron', () => ({
   app: {
     getPath: (name: string) => {
-      if (name === 'userData') return '/tmp/stunes-test-userdata';
+      if (name === 'userData') return mockPaths.userData;
       if (name === 'music') return '/tmp/stunes-test-music';
       return '/tmp/stunes-test';
     },
@@ -29,6 +31,7 @@ import {
   removeFolderFromDb,
   scanFolderIntoDb,
   updateTrackCustomMeta,
+  getLibraryDbLoadError,
   type LibraryDatabase,
   type TrackRecord,
 } from '../libraryDb';
@@ -628,4 +631,257 @@ describe('scanFolderIntoDb walkDirectory (#59)', () => {
       await fs.promises.rm(root, { recursive: true, force: true });
     }
   }, 240_000);
+});
+
+// ===== #41: unreadable folders must not wipe tracks =====
+
+const isRoot = process.getuid?.() === 0;
+
+describe('scanFolderIntoDb with unreadable folders (#41)', () => {
+  it('rejects for a missing folder and keeps its tracks and custom metadata', async () => {
+    const missing = '/tmp/stune-missing-volume-' + process.pid;
+    const songPath = path.join(missing, 'Artist', 'song.mp3');
+    const db = makeDb({ libraryPaths: [missing] });
+    db.tracks[songPath] = makeTrack({ filePath: songPath, rating: 5, playCount: 42, favorite: true, tags: ['x'] });
+
+    await expect(scanFolderIntoDb(db, missing)).rejects.toThrow(missing);
+
+    expect(db.tracks[songPath]).toBeDefined();
+    expect(db.tracks[songPath].rating).toBe(5);
+    expect(db.tracks[songPath].playCount).toBe(42);
+    expect(db.tracks[songPath].favorite).toBe(true);
+    expect(db.tracks[songPath].tags).toEqual(['x']);
+    expect(db.libraryPaths).toEqual([missing]);
+  });
+
+  it('does not register a not-yet-registered missing folder', async () => {
+    const missing = '/tmp/stune-missing-new-' + process.pid;
+    const db = makeDb({ libraryPaths: ['/other'] });
+
+    await expect(scanFolderIntoDb(db, missing)).rejects.toThrow();
+
+    expect(db.libraryPaths).toEqual(['/other']);
+  });
+
+  it.skipIf(isRoot)('keeps tracks inside an unreadable subdirectory but still cleans up others', async () => {
+    const root = await fs.promises.mkdtemp('/tmp/stune-unreadable-test-');
+    const locked = path.join(root, 'locked');
+    try {
+      await fs.promises.mkdir(path.join(root, 'good'));
+      await fs.promises.mkdir(locked);
+      const lockedTrack = path.join(locked, 'song.mp3');
+      await fs.promises.writeFile(lockedTrack, '');
+      const ghost = path.join(root, 'gone.mp3');
+
+      const db = makeDb({ libraryPaths: [root] });
+      db.tracks[lockedTrack] = makeTrack({ filePath: lockedTrack, rating: 4, playCount: 7 });
+      db.tracks[ghost] = makeTrack({ filePath: ghost });
+
+      await fs.promises.chmod(locked, 0o000);
+      await scanFolderIntoDb(db, root);
+
+      expect(db.tracks[lockedTrack]).toBeDefined();
+      expect(db.tracks[lockedTrack].rating).toBe(4);
+      expect(db.tracks[lockedTrack].playCount).toBe(7);
+      expect(db.tracks[ghost]).toBeUndefined();
+    } finally {
+      await fs.promises.chmod(locked, 0o700).catch(() => {});
+      await fs.promises.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+// ===== #44: corrupt DB is quarantined, never silently overwritten =====
+
+describe('loadLibraryDb corrupt DB handling (#44)', () => {
+  async function corruptFiles(): Promise<string[]> {
+    const entries = await fs.promises.readdir(testDbDir);
+    return entries.filter((e) => e.startsWith('sTuneLibrary.json.corrupt-'));
+  }
+
+  it('quarantines unparseable JSON and starts empty; saving still works', async () => {
+    await fs.promises.writeFile(testDbPath, '{not json');
+
+    const db = await loadLibraryDb();
+
+    expect(db.tracks).toEqual({});
+    expect(fs.existsSync(testDbPath)).toBe(false);
+    const quarantined = await corruptFiles();
+    expect(quarantined).toHaveLength(1);
+    const content = await fs.promises.readFile(path.join(testDbDir, quarantined[0]), 'utf-8');
+    expect(content).toBe('{not json');
+
+    const err = getLibraryDbLoadError();
+    expect(err).not.toBeNull();
+    expect(err!.reason).toBe('parse');
+    expect(err!.quarantinedTo).toBe(path.join(testDbDir, quarantined[0]));
+    expect(err!.saveBlocked).toBe(false);
+    expect(err!.message).toContain(quarantined[0]);
+
+    await expect(saveLibraryDb(db)).resolves.toBeUndefined();
+    expect(fs.existsSync(testDbPath)).toBe(true);
+
+    // Clear module state with a clean (first-run) load
+    await fs.promises.unlink(testDbPath);
+    await loadLibraryDb();
+  });
+
+  it('quarantines a DB with an unknown version', async () => {
+    const future = {
+      version: 999,
+      libraryPaths: ['/music'],
+      masterFolder: '/m',
+      lastScanned: '2024-01-01T00:00:00.000Z',
+      tracks: { '/music/a.mp3': makeTrack({ filePath: '/music/a.mp3' }) },
+    };
+    const original = JSON.stringify(future);
+    await fs.promises.writeFile(testDbPath, original);
+
+    const db = await loadLibraryDb();
+
+    expect(db.tracks).toEqual({});
+    expect(fs.existsSync(testDbPath)).toBe(false);
+    const quarantined = await corruptFiles();
+    expect(quarantined).toHaveLength(1);
+    expect(await fs.promises.readFile(path.join(testDbDir, quarantined[0]), 'utf-8')).toBe(original);
+    const err = getLibraryDbLoadError();
+    expect(err?.reason).toBe('version');
+    expect(err?.quarantinedTo).toBe(path.join(testDbDir, quarantined[0]));
+    expect(err?.saveBlocked).toBe(false);
+
+    await loadLibraryDb(); // no file now → clears module state
+  });
+
+  it.skipIf(isRoot)('blocks saving when the corrupt DB cannot be quarantined', async () => {
+    await fs.promises.writeFile(testDbPath, '{not json');
+    try {
+      await fs.promises.chmod(testDbDir, 0o500);
+
+      const db = await loadLibraryDb();
+
+      expect(db.tracks).toEqual({});
+      const err = getLibraryDbLoadError();
+      expect(err).not.toBeNull();
+      expect(err!.saveBlocked).toBe(true);
+      expect(err!.quarantinedTo).toBeNull();
+
+      // Make the directory writable again so the rejection can only come from
+      // the saveBlocked guard, not from the read-only directory.
+      await fs.promises.chmod(testDbDir, 0o700);
+      await expect(saveLibraryDb(db)).rejects.toThrow('保存を停止しています');
+      expect(fs.existsSync(testDbPath)).toBe(true);
+      expect(await fs.promises.readFile(testDbPath, 'utf-8')).toBe('{not json');
+    } finally {
+      await fs.promises.chmod(testDbDir, 0o700);
+      await fs.promises.rm(testDbPath, { force: true });
+      await loadLibraryDb(); // clean first-run load clears module state
+    }
+  });
+
+  it('quarantines a DB whose tracks contain a null record (shape)', async () => {
+    const original = JSON.stringify({
+      version: 1,
+      libraryPaths: ['/music'],
+      masterFolder: '/m',
+      lastScanned: '2024-01-01T00:00:00.000Z',
+      tracks: { '/music/a.mp3': null },
+    });
+    await fs.promises.writeFile(testDbPath, original);
+
+    const db = await loadLibraryDb();
+
+    expect(db.tracks).toEqual({});
+    expect(fs.existsSync(testDbPath)).toBe(false);
+    const quarantined = await corruptFiles();
+    expect(quarantined).toHaveLength(1);
+    expect(await fs.promises.readFile(path.join(testDbDir, quarantined[0]), 'utf-8')).toBe(original);
+    expect(getLibraryDbLoadError()?.reason).toBe('shape');
+
+    await loadLibraryDb(); // no file now → clears module state
+  });
+
+  it('quarantines a DB whose track has a non-string coverArt (shape)', async () => {
+    const original = JSON.stringify({
+      version: 1,
+      libraryPaths: ['/music'],
+      tracks: { '/music/a.mp3': { ...makeTrack({ filePath: '/music/a.mp3' }), coverArt: 123 } },
+    });
+    await fs.promises.writeFile(testDbPath, original);
+
+    const db = await loadLibraryDb();
+
+    expect(db.tracks).toEqual({});
+    expect(await corruptFiles()).toHaveLength(1);
+    expect(getLibraryDbLoadError()?.reason).toBe('shape');
+
+    await loadLibraryDb(); // no file now → clears module state
+  });
+
+  it('quarantines a DB whose libraryPaths contains a non-string (shape)', async () => {
+    await fs.promises.writeFile(testDbPath, JSON.stringify({ version: 1, libraryPaths: ['/ok', 42], tracks: {} }));
+
+    await loadLibraryDb();
+
+    expect(await corruptFiles()).toHaveLength(1);
+    expect(getLibraryDbLoadError()?.reason).toBe('shape');
+
+    await loadLibraryDb();
+  });
+
+  it('concurrent loads of a corrupt DB share one quarantine', async () => {
+    await fs.promises.writeFile(testDbPath, '{not json');
+
+    const [a, b] = await Promise.all([loadLibraryDb(), loadLibraryDb()]);
+
+    expect(a).toBe(b);
+    expect(await corruptFiles()).toHaveLength(1);
+    const err = getLibraryDbLoadError();
+    expect(err?.saveBlocked).toBe(false);
+    expect(err?.quarantinedTo).not.toBeNull();
+
+    await loadLibraryDb();
+  });
+
+  it('does not migrate a legacy DB over an unsupported-version destination', async () => {
+    const parent = await fs.promises.mkdtemp('/tmp/stune-migrate-test-');
+    const userData = path.join(parent, 'sTunes');
+    const destPath = path.join(userData, 'sTuneLibrary.json');
+    const legacyPath = path.join(parent, 'sTune', 'sTuneLibrary.json');
+    try {
+      mockPaths.userData = userData;
+      await fs.promises.mkdir(userData, { recursive: true });
+      await fs.promises.mkdir(path.dirname(legacyPath), { recursive: true });
+      const destOriginal = JSON.stringify({ version: 999, libraryPaths: [], tracks: {} });
+      await fs.promises.writeFile(destPath, destOriginal);
+      await fs.promises.writeFile(legacyPath, JSON.stringify(makeDb({
+        tracks: { '/legacy/a.mp3': makeTrack({ filePath: '/legacy/a.mp3' }) },
+      })));
+
+      const db = await loadLibraryDb();
+
+      expect(db.tracks).toEqual({});
+      const err = getLibraryDbLoadError();
+      expect(err?.reason).toBe('version');
+      expect(fs.existsSync(destPath)).toBe(false);
+      const quarantined = (await fs.promises.readdir(userData))
+        .filter((e) => e.startsWith('sTuneLibrary.json.corrupt-'));
+      expect(quarantined).toHaveLength(1);
+      // The quarantined file is the original destination, not the legacy DB.
+      expect(await fs.promises.readFile(path.join(userData, quarantined[0]), 'utf-8')).toBe(destOriginal);
+    } finally {
+      mockPaths.userData = testDbDir;
+      await fs.promises.rm(parent, { recursive: true, force: true });
+      await fs.promises.rm(testDbPath, { force: true });
+      await loadLibraryDb(); // clean first-run load clears module state
+    }
+  });
+
+  it('first run (no file) returns empty DB without a load error', async () => {
+    await fs.promises.rm(testDbPath, { force: true });
+
+    const db = await loadLibraryDb();
+
+    expect(db.tracks).toEqual({});
+    expect(getLibraryDbLoadError()).toBeNull();
+  });
 });
