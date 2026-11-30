@@ -9,7 +9,7 @@ sTunes is a music manager for Mac and Sony Walkman (NW-A300 series etc.), built 
 - **Renderer**: React 19 + Zustand (state) + Vite 7 (bundler)
 - **Main Process**: Electron 33 + TypeScript (compiled separately)
 - **MTP Support**: Custom Go CLI (`native/mtp-cli/`) for non-mountable Walkman models
-- **Audio Playback**: Custom `stune-audio://` protocol serving local files
+- **Audio Playback / Cover Art**: Custom `stune-audio://` and `stune-cover://` protocols serving local files
 
 ### Directory Structure
 ```

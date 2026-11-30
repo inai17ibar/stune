@@ -14,7 +14,7 @@ export interface TrackMetadata {
   sampleRate: number | undefined;
   format: string;
   fileSize: number; // bytes
-  coverArt: string | null; // base64 data URI
+  coverArt: string | null; // stune-cover:// URL (or legacy data URI)
   // Custom metadata (persisted in library DB)
   dateAdded?: string;
   lastModified?: number;

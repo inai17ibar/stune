@@ -66,15 +66,22 @@ function createWindow() {
   });
 }
 
-// Register custom protocol for serving local audio files
+// Register custom protocols for serving local audio files and cover art
 protocol.registerSchemesAsPrivileged([
   { scheme: 'stune-audio', privileges: { stream: true, bypassCSP: true } },
+  { scheme: 'stune-cover', privileges: { stream: true, bypassCSP: true } },
 ]);
 
 app.whenReady().then(() => {
   // Register file protocol handler for audio playback
   protocol.handle('stune-audio', (request) => {
     const filePath = decodeURIComponent(request.url.replace('stune-audio://', ''));
+    return net.fetch('file://' + filePath);
+  });
+
+  // Register file protocol handler for cover art images
+  protocol.handle('stune-cover', (request) => {
+    const filePath = decodeURIComponent(request.url.replace('stune-cover://', ''));
     return net.fetch('file://' + filePath);
   });
 
