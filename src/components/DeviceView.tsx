@@ -231,13 +231,18 @@ export default function DeviceView() {
     });
   };
 
+  // 選択中のストレージタブ（内蔵 / SD）を削除・同期の対象にする (#31)
+  const mtpMountPath = activeStorageId
+    ? `mtp://${activeStorageId}`
+    : activeDevice?.mountPath ?? '';
+
   const handleMtpDeleteSelected_paths = async (paths: string[]) => {
     if (!window.stune || paths.length === 0 || !activeDevice) return;
 
     setDeleting(true);
     setDeleteError(null);
     try {
-      const result = await window.stune.deleteDeviceTracks(activeDevice.mountPath, paths);
+      const result = await window.stune.deleteDeviceTracks(mtpMountPath, paths);
       if (!result.success) {
         setDeleteError(`削除に失敗: ${result.errors.join(', ')}`);
       }
@@ -672,17 +677,28 @@ export default function DeviceView() {
   const audioFiles = files
     .filter((f) => !f.isDir && isAudioFile(f.name))
     .sort((a, b) => getTrackNumber(a.name) - getTrackNumber(b.name));
+  // storages come from mtp-cli JSON, where storageId may be a number at
+  // runtime even though it is typed as string — compare as strings (#31/#32).
   const currentStorage = mtpDevice?.storages.find(
-    (s) => s.storageId === activeStorageId
+    (s) => String(s.storageId) === activeStorageId
   );
   const currentStorageIndex = mtpDevice?.storages.findIndex(
-    (s) => s.storageId === activeStorageId
+    (s) => String(s.storageId) === activeStorageId
   ) ?? 0;
   const breadcrumbName = mtpDevice
     ? mtpDevice.storages.length > 1
       ? `${mtpDevice.name?.replace(/ \(.*\)$/, '')} (${currentStorageIndex === 0 ? 'Internal' : 'SD Card'})`
       : (mtpDevice.name || 'Device')
     : 'Device';
+  // 選択中ストレージの容量を表示する (#31)
+  const mtpUsageDevice = currentStorage
+    ? {
+        ...activeDevice,
+        totalSpace: currentStorage.maxCapacity,
+        freeSpace: currentStorage.freeSpaceInBytes,
+        usedSpace: currentStorage.maxCapacity - currentStorage.freeSpaceInBytes,
+      }
+    : activeDevice;
 
   return (
     <div className="device-view">
@@ -699,13 +715,13 @@ export default function DeviceView() {
 
       {syncOpen && (
         <SyncDialog
-          mountPath={activeDevice.mountPath}
+          mountPath={mtpMountPath}
           deviceName={activeDevice.name}
           onClose={() => setSyncOpen(false)}
         />
       )}
 
-      <DiskUsageBar device={activeDevice} />
+      <DiskUsageBar device={mtpUsageDevice} />
 
       {/* Storage tabs */}
       {mtpDevice && mtpDevice.storages.length > 1 && (

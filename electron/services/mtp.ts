@@ -531,9 +531,9 @@ export async function scanMtpDevice(mountPath: string): Promise<{
     : () => Promise.resolve(null);
   let dev: MtpDeviceInfo | undefined;
   const allFiles: MtpFileInfo[] = [];
+  const storageId = getStorageIdFromMtpPath(mountPath);
   try {
     const devices = await listMtpDevices(execute);
-    const storageId = getStorageIdFromMtpPath(mountPath);
     dev = devices.find((d) => getStorageIdFromMtpPath(d.mountPath) === storageId);
     if (!dev) throw new Error('MTP device not found');
 
@@ -551,7 +551,9 @@ export async function scanMtpDevice(mountPath: string): Promise<{
     await session?.close();
   }
 
-  const storage = dev.storages[0];
+  // 要求されたストレージ（内蔵 / SD カード）の容量を返す (#32)
+  const storage =
+    dev.storages.find((s) => String(s.storageId) === storageId) ?? dev.storages[0];
   const totalSpace = storage?.maxCapacity ?? 0;
   const freeSpace = storage?.freeSpaceInBytes ?? 0;
   const usedSpace = totalSpace - freeSpace;
