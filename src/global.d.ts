@@ -47,6 +47,8 @@ interface STuneAPI {
     toTransfer: import('./types').SyncPlanTrack[];
     toDelete: import('./types').SyncPlanTrack[];
     matchedCount: number;
+    freeSpace?: number;
+    totalSpace?: number;
   }>;
 
   // Transfer

@@ -49,9 +49,21 @@ export default function SyncDialog({ mountPath, deviceName, onClose }: SyncDialo
   const transferSize = plan
     ? plan.toTransfer.reduce((sum, t) => sum + t.fileSize, 0)
     : 0;
+  // 同期先ストレージの空き容量 (#35)。plan 側の値が同期先（SD タブ等）を正しく表す
+  const freeSpace = plan?.freeSpace ?? activeDevice?.freeSpace ?? 0;
+  const exceedsFreeSpace = freeSpace > 0 && transferSize > freeSpace;
+  const shortage = exceedsFreeSpace ? transferSize - freeSpace : 0;
 
   const handleTransfer = async () => {
     if (!window.stune || !plan || plan.toTransfer.length === 0) return;
+    if (
+      exceedsFreeSpace &&
+      !confirm(
+        `転送サイズ（${formatSize(transferSize)}）が空き容量（${formatSize(freeSpace)}）を ${formatSize(shortage)} 超えています。途中で転送に失敗する可能性があります。続行しますか？`
+      )
+    ) {
+      return;
+    }
     const paths = plan.toTransfer.map((t) => t.filePath);
     // Hand progress display over to the global TransferDialog
     setTransferJob({
@@ -153,8 +165,13 @@ export default function SyncDialog({ mountPath, deviceName, onClose }: SyncDialo
             {plan.toTransfer.length > 0 && (
               <div className="sync-section">
                 <div className="sync-section-title">
-                  ライブラリ → 端末（{plan.toTransfer.length} 曲・{formatSize(transferSize)}）
+                  ライブラリ → 端末（{plan.toTransfer.length} 曲・{formatSize(transferSize)}／空き容量 {formatSize(freeSpace)}）
                 </div>
+                {exceedsFreeSpace && (
+                  <p className="dialog-message error">
+                    転送サイズが空き容量を {formatSize(shortage)} 超えています。
+                  </p>
+                )}
                 <div className="sync-list">
                   {plan.toTransfer.map((t) => (
                     <div key={t.filePath} className="sync-row">

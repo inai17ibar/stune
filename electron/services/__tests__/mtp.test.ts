@@ -346,6 +346,30 @@ describe('scanMtpDevice', () => {
     expect(result.albums[0].tracks).toHaveLength(2);
   });
 
+  it('returns the capacity of the requested storage, not always the first (#32)', async () => {
+    const { scanMtpDevice } = await loadMtp();
+    mockMtpCli((req) => {
+      if (req.cmd === 'list_storages') {
+        return {
+          stdout: JSON.stringify({
+            deviceName: 'NW-A306',
+            storages: [
+              { storageId: 65537, description: 'Internal', maxCapacity: 1000, freeSpaceInBytes: 400 },
+              { storageId: 131073, description: 'SD', maxCapacity: 5000, freeSpaceInBytes: 4500 },
+            ],
+          }) + '\n',
+        };
+      }
+      return { stdout: JSON.stringify({ files: [] }) + '\n' };
+    });
+
+    const sd = await scanMtpDevice('mtp://131073');
+    expect(sd).toMatchObject({ totalSpace: 5000, freeSpace: 4500, usedSpace: 500 });
+
+    const internal = await scanMtpDevice('mtp://65537');
+    expect(internal).toMatchObject({ totalSpace: 1000, freeSpace: 400, usedSpace: 600 });
+  });
+
   it('throws when the storage is not found, and still closes the session', async () => {
     const { scanMtpDevice, mtpDisconnect } = await loadMtp();
     mockMtpCli(() => ({ stdout: JSON.stringify({ storages: [] }) + '\n' }));

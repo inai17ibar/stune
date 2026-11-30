@@ -20,15 +20,23 @@ export default function Toolbar() {
 
   const handleCopyToDevice = () => {
     if (!activeDevice || selectedTracks.size === 0) return;
-    handleTransfer(activeDevice.musicPath);
+    // Walkman へは MUSIC/Artist/Album/ 構造でコピーする (#33)
+    const mountPath = activeDevice.mountPath;
+    handleTransfer(mountPath, (sourcePaths) =>
+      window.stune.copyTracksStructured(sourcePaths, mountPath)
+    );
   };
 
   const handleCopyToLibrary = () => {
     if (!library || selectedTracks.size === 0) return;
-    handleTransfer(library.rootPath);
+    const rootPath = library.rootPath;
+    handleTransfer(rootPath, (sourcePaths) => window.stune.copyTracks(sourcePaths, rootPath));
   };
 
-  const handleTransfer = async (destinationDir: string) => {
+  const handleTransfer = async (
+    destinationDir: string,
+    copy: (sourcePaths: string[]) => Promise<{ success: boolean; errors: string[] }>
+  ) => {
     if (!window.stune) return;
     const sourcePaths = Array.from(selectedTracks);
 
@@ -43,7 +51,7 @@ export default function Toolbar() {
     });
 
     try {
-      const result = await window.stune.copyTracks(sourcePaths, destinationDir);
+      const result = await copy(sourcePaths);
       setTransferJob({
         id: Date.now().toString(),
         source: '',

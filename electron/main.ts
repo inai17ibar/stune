@@ -170,6 +170,9 @@ handleTrusted('compute-sync-plan', async (_event, deviceMountPath: string) => {
     toTransfer: plan.toTransfer.map(slim),
     toDelete: plan.toDelete.map(slim),
     matchedCount: plan.matched.length,
+    // 同期先ストレージの容量（転送前の空き容量チェック用, #35）
+    freeSpace: device.freeSpace,
+    totalSpace: device.totalSpace,
   };
 });
 

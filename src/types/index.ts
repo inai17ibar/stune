@@ -86,6 +86,10 @@ export interface SyncPlanResult {
   toTransfer: SyncPlanTrack[];
   toDelete: SyncPlanTrack[];
   matchedCount: number;
+  /** 同期先ストレージの空き容量 (bytes) */
+  freeSpace?: number;
+  /** 同期先ストレージの総容量 (bytes) */
+  totalSpace?: number;
 }
 
 export type ViewMode = 'library' | 'device' | 'albums' | 'artists';
