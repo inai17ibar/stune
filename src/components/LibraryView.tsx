@@ -1,9 +1,191 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../stores/useStore';
 import type { TrackMetadata, Album } from '../types';
 
 const SEARCH_DEBOUNCE_MS = 200;
+
+// ===== Section windowing (#58) =====
+// Must match global.css: `.album-track-list { gap }` and the fixed
+// `.album-track-row` height. Header height varies, so it is only an estimate
+// that is replaced by the measured height once a section has been rendered.
+const SECTION_GAP_PX = 24;
+const TRACK_ROW_HEIGHT_PX = 36;
+const SECTION_HEADER_ESTIMATE_PX = 130;
+const OVERSCAN_PX = 800;
+/** Sections rendered before the scroll container has been measured. */
+const INITIAL_SECTION_COUNT = 10;
+const SPACER_CLASS = 'album-list-spacer';
+
+function albumKey(album: Album): string {
+  return `${album.artist}:::${album.name}`;
+}
+
+/** Measurement cache key: track count is included so search filtering invalidates it. */
+function measureKey(album: Album): string {
+  return `${albumKey(album)}#${album.tracks.length}`;
+}
+
+function estimateSectionHeight(album: Album): number {
+  return SECTION_HEADER_ESTIMATE_PX + album.tracks.length * TRACK_ROW_HEIGHT_PX;
+}
+
+function findScrollParent(el: HTMLElement): HTMLElement | null {
+  let node = el.parentElement;
+  while (node) {
+    const { overflowY } = getComputedStyle(node);
+    if (overflowY === 'auto' || overflowY === 'scroll') return node;
+    node = node.parentElement;
+  }
+  return null;
+}
+
+interface SectionRange {
+  start: number; // inclusive
+  end: number; // exclusive
+}
+
+/**
+ * Section-level windowing for the album list. Only sections intersecting the
+ * scroll container's viewport (± OVERSCAN_PX) are rendered; the rest are
+ * replaced by spacer heights computed from measured (or estimated) section
+ * heights so scroll height and position stay stable.
+ */
+function useSectionWindow(albums: Album[]) {
+  const [listEl, setListEl] = useState<HTMLDivElement | null>(null);
+  const [scrollEl, setScrollEl] = useState<HTMLElement | null>(null);
+  const [noScroller, setNoScroller] = useState(false);
+  // Measured section heights keyed by measureKey(); replaced (not mutated)
+  // when a measurement changes so the layout memo recomputes.
+  const [measured, setMeasured] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const [range, setRange] = useState<SectionRange>({
+    start: 0,
+    end: Math.min(albums.length, INITIAL_SECTION_COUNT),
+  });
+
+  // Section heights and top offsets (relative to the list's content box).
+  const layout = useMemo(() => {
+    const heights = albums.map((a) => measured.get(measureKey(a)) ?? estimateSectionHeight(a));
+    const tops = new Array<number>(heights.length);
+    let y = 0;
+    for (let i = 0; i < heights.length; i++) {
+      tops[i] = y;
+      y += heights[i] + SECTION_GAP_PX;
+    }
+    return { heights, tops };
+  }, [albums, measured]);
+
+  // Locate the scrollable ancestor once the list element is mounted.
+  useLayoutEffect(() => {
+    if (!listEl) {
+      setScrollEl(null);
+      return;
+    }
+    const scroller = findScrollParent(listEl);
+    setScrollEl(scroller);
+    setNoScroller(scroller === null);
+  }, [listEl]);
+
+  const recompute = useCallback(() => {
+    if (!listEl || !scrollEl) return;
+    const { heights, tops } = layout;
+    const n = heights.length;
+    if (n === 0) {
+      setRange((r) => (r.start === 0 && r.end === 0 ? r : { start: 0, end: 0 }));
+      return;
+    }
+    const scrollerRect = scrollEl.getBoundingClientRect();
+    const listRect = listEl.getBoundingClientRect();
+    // Visible window expressed in list-relative coordinates.
+    const viewTop = scrollerRect.top - listRect.top - OVERSCAN_PX;
+    const viewBottom = scrollerRect.top + scrollEl.clientHeight - listRect.top + OVERSCAN_PX;
+
+    // First section whose bottom edge is below viewTop.
+    let lo = 0;
+    let hi = n;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (tops[mid] + heights[mid] < viewTop) lo = mid + 1;
+      else hi = mid;
+    }
+    const start = Math.min(lo, n - 1);
+    // First section whose top edge is below viewBottom (exclusive end).
+    lo = start;
+    hi = n;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (tops[mid] <= viewBottom) lo = mid + 1;
+      else hi = mid;
+    }
+    const end = Math.max(lo, start + 1);
+    setRange((r) => (r.start === start && r.end === end ? r : { start, end }));
+  }, [listEl, scrollEl, layout]);
+
+  const recomputeRef = useRef(recompute);
+
+  // Recompute whenever the album list or measured layout changes.
+  useLayoutEffect(() => {
+    recomputeRef.current = recompute;
+    recompute();
+  }, [recompute]);
+
+  // Scroll / resize listeners (stable; always call the latest recompute).
+  useEffect(() => {
+    if (!scrollEl) return;
+    const onChange = () => recomputeRef.current();
+    scrollEl.addEventListener('scroll', onChange, { passive: true });
+    window.addEventListener('resize', onChange);
+    return () => {
+      scrollEl.removeEventListener('scroll', onChange);
+      window.removeEventListener('resize', onChange);
+    };
+  }, [scrollEl]);
+
+  const n = albums.length;
+  const effective: SectionRange = noScroller
+    ? { start: 0, end: n }
+    : { start: Math.min(range.start, n), end: Math.min(range.end, n) };
+
+  // Measure rendered sections after every commit; only re-layout on change.
+  useLayoutEffect(() => {
+    if (!listEl) return;
+    const updates: Array<[string, number]> = [];
+    let i = effective.start;
+    for (const child of Array.from(listEl.children)) {
+      if (child.classList.contains(SPACER_CLASS)) continue;
+      const album = albums[i++];
+      if (!album) break;
+      const h = (child as HTMLElement).offsetHeight;
+      const key = measureKey(album);
+      if (h > 0 && measured.get(key) !== h) updates.push([key, h]);
+    }
+    if (updates.length > 0) {
+      setMeasured((prev) => {
+        const next = new Map(prev);
+        for (const [key, h] of updates) next.set(key, h);
+        return next;
+      });
+    }
+  });
+
+  // Spacer heights: replaced sections' heights plus the gaps between them.
+  // The flex gap between the spacer and its neighbour supplies the last gap.
+  const { heights } = layout;
+  let topSpacer = 0;
+  for (let i = 0; i < effective.start; i++) topSpacer += heights[i] + SECTION_GAP_PX;
+  if (effective.start > 0) topSpacer -= SECTION_GAP_PX;
+  let bottomSpacer = 0;
+  for (let i = effective.end; i < n; i++) bottomSpacer += heights[i] + SECTION_GAP_PX;
+  if (effective.end < n) bottomSpacer -= SECTION_GAP_PX;
+
+  return {
+    listRef: setListEl,
+    start: effective.start,
+    end: effective.end,
+    topSpacer: effective.start > 0 ? topSpacer : null,
+    bottomSpacer: effective.end < n ? bottomSpacer : null,
+  };
+}
 
 /**
  * Returns `value` once it has stopped changing for `delayMs`.
@@ -95,6 +277,9 @@ export default function LibraryView() {
 
     return albums;
   }, [library, debouncedQuery, sortKey, sortOrder]);
+
+  // Must be called before the early returns below (rules-of-hooks).
+  const sectionWindow = useSectionWindow(albumGroups);
 
   const doTransfer = useCallback(
     async (sourcePaths: string[]) => {
@@ -309,10 +494,18 @@ export default function LibraryView() {
         </div>
       )}
 
-      <div className="album-track-list">
-        {albumGroups.map((album) => (
+      <div className="album-track-list" ref={sectionWindow.listRef}>
+        {sectionWindow.topSpacer !== null && (
+          <div
+            key="__spacer-top"
+            className={SPACER_CLASS}
+            style={{ height: sectionWindow.topSpacer, flexShrink: 0 }}
+            aria-hidden="true"
+          />
+        )}
+        {albumGroups.slice(sectionWindow.start, sectionWindow.end).map((album) => (
           <AlbumSection
-            key={`${album.artist}:::${album.name}`}
+            key={albumKey(album)}
             album={album}
             nowPlayingPath={nowPlayingPath}
             onPlayTrack={handlePlayTrack}
@@ -323,6 +516,14 @@ export default function LibraryView() {
             onDeleteAlbum={handleDeleteAlbum}
           />
         ))}
+        {sectionWindow.bottomSpacer !== null && (
+          <div
+            key="__spacer-bottom"
+            className={SPACER_CLASS}
+            style={{ height: sectionWindow.bottomSpacer, flexShrink: 0 }}
+            aria-hidden="true"
+          />
+        )}
       </div>
     </div>
   );

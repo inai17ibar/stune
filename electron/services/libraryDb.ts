@@ -103,20 +103,14 @@ async function saveCoverArt(dataUri: string): Promise<string> {
 }
 
 /**
- * カバーアートのファイルパスを data URI に戻す（フロントエンド送信用）。
+ * カバーアートのファイルパスを `stune-cover://` URL に変換する（フロントエンド送信用）。
+ * ファイルは読まない（画像本体は renderer が stune-cover プロトコル経由で遅延取得する）。
+ * data URI（レガシー / 保存前の一時値）はそのまま返す。
  */
-function coverArtToDataUri(coverArt: string | null): string | null {
+function coverArtToUrl(coverArt: string | null): string | null {
   if (!coverArt) return null;
   if (coverArt.startsWith('data:')) return coverArt;
-  // File path → read and convert
-  try {
-    const data = fs.readFileSync(coverArt);
-    const ext = path.extname(coverArt).toLowerCase();
-    const mime = ext === '.png' ? 'image/png' : 'image/jpeg';
-    return `data:${mime};base64,${data.toString('base64')}`;
-  } catch {
-    return null;
-  }
+  return `stune-cover://${encodeURIComponent(coverArt)}`;
 }
 
 // ===== Core Functions =====
@@ -602,12 +596,14 @@ export function updateTrackCustomMeta(
 
 /**
  * Convert the DB into the Library format expected by the frontend.
- * Converts cover art file paths back to data URIs for display.
+ * Converts cover art file paths to `stune-cover://` URLs for display without
+ * reading the image files (the stune-cover protocol handler serves them on
+ * demand). Data URIs pass through unchanged.
  */
 export function dbToLibrary(db: LibraryDatabase) {
   const tracks = Object.values(db.tracks).map((t) => ({
     ...t,
-    coverArt: coverArtToDataUri(t.coverArt),
+    coverArt: coverArtToUrl(t.coverArt),
   }));
 
   // Group into albums by albumArtist + album name

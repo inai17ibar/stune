@@ -243,6 +243,56 @@ describe('dbToLibrary', () => {
     const lib = dbToLibrary(db);
     expect(lib.totalSize).toBe(3000);
   });
+
+  // ----- cover art as stune-cover:// URL (#21) -----
+
+  it('converts a cover art file path to a stune-cover:// URL without reading the file', () => {
+    // The path does not exist on disk. The old data-URI code tried to read it
+    // and returned null; a non-null URL here proves no file read is involved.
+    const coverPath = '/tmp/stunes-nonexistent-dir/covers/abc 123&é.jpg';
+    expect(fs.existsSync(coverPath)).toBe(false);
+    const db = makeDb();
+    db.tracks['/a.mp3'] = makeTrack({ filePath: '/a.mp3', coverArt: coverPath });
+
+    const lib = dbToLibrary(db);
+    expect(lib.tracks[0].coverArt).toBe(`stune-cover://${encodeURIComponent(coverPath)}`);
+  });
+
+  it('passes data: cover art through unchanged', () => {
+    const dataUri = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
+    const db = makeDb();
+    db.tracks['/a.mp3'] = makeTrack({ filePath: '/a.mp3', coverArt: dataUri });
+
+    const lib = dbToLibrary(db);
+    expect(lib.tracks[0].coverArt).toBe(dataUri);
+    expect(lib.albums[0].coverArt).toBe(dataUri);
+  });
+
+  it('keeps null cover art as null', () => {
+    const db = makeDb();
+    db.tracks['/a.mp3'] = makeTrack({ filePath: '/a.mp3', coverArt: null });
+
+    const lib = dbToLibrary(db);
+    expect(lib.tracks[0].coverArt).toBeNull();
+    expect(lib.albums[0].coverArt).toBeNull();
+  });
+
+  it('uses the same stune-cover:// URL for album-level cover art', () => {
+    const coverPath = '/tmp/stunes-nonexistent-dir/covers/album.jpg';
+    const db = makeDb();
+    db.tracks['/a.mp3'] = makeTrack({
+      filePath: '/a.mp3', album: 'A', albumArtist: 'X', trackNumber: 1, coverArt: null,
+    });
+    db.tracks['/b.mp3'] = makeTrack({
+      filePath: '/b.mp3', album: 'A', albumArtist: 'X', trackNumber: 2, coverArt: coverPath,
+    });
+
+    const lib = dbToLibrary(db);
+    const expected = `stune-cover://${encodeURIComponent(coverPath)}`;
+    expect(lib.albums).toHaveLength(1);
+    expect(lib.albums[0].coverArt).toBe(expected);
+    expect(lib.albums[0].tracks.find((t: any) => t.filePath === '/b.mp3')!.coverArt).toBe(expected);
+  });
 });
 
 // ===== removeFolderFromDb =====
