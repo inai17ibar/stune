@@ -19,6 +19,7 @@ import {
   removeFolderFromDb,
   updateTrackCustomMeta,
   dbToLibrary,
+  getLibraryDbLoadError,
   type LibraryDatabase,
 } from './services/libraryDb';
 
@@ -417,9 +418,9 @@ handleTrusted(
 // Load the persistent library database
 handleTrusted('load-library-db', async () => {
   libraryDb = await loadLibraryDb();
-  if (Object.keys(libraryDb.tracks).length > 0) {
-    return dbToLibrary(libraryDb);
-  }
+  const loadError = getLibraryDbLoadError();
+  if (loadError) return { ...dbToLibrary(libraryDb), dbLoadError: loadError };
+  if (Object.keys(libraryDb.tracks).length > 0) return dbToLibrary(libraryDb);
   return null;
 });
 
@@ -442,15 +443,22 @@ handleTrusted('rescan-library', async () => {
   if (!libraryDb) {
     libraryDb = await loadLibraryDb();
   }
-  for (const folderPath of libraryDb.libraryPaths) {
-    libraryDb = await scanFolderIntoDb(libraryDb, folderPath, (current, total) => {
-      if (mainWindow) {
-        mainWindow.webContents.send('scan-progress', { current, total });
-      }
-    });
+  // A folder that can't be read (e.g. unmounted drive) is reported and skipped;
+  // its tracks are kept untouched (#41).
+  const errors: string[] = [];
+  for (const folderPath of [...libraryDb.libraryPaths]) {
+    try {
+      libraryDb = await scanFolderIntoDb(libraryDb, folderPath, (current, total) => {
+        if (mainWindow) {
+          mainWindow.webContents.send('scan-progress', { current, total });
+        }
+      });
+    } catch (err) {
+      errors.push(`${folderPath}: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
   await saveLibraryDb(libraryDb);
-  return dbToLibrary(libraryDb);
+  return { library: dbToLibrary(libraryDb), errors };
 });
 
 // Remove a folder from the library
@@ -602,12 +610,18 @@ handleTrusted('import-files-by-path', async (_event, filePaths: string[]) => {
   }
 
   // Add directories as library folders
+  let scannedDirs = 0;
   for (const dir of dirs) {
-    libraryDb = await scanFolderIntoDb(libraryDb, dir, (current, total) => {
-      if (mainWindow) {
-        mainWindow.webContents.send('scan-progress', { current, total });
-      }
-    });
+    try {
+      libraryDb = await scanFolderIntoDb(libraryDb, dir, (current, total) => {
+        if (mainWindow) {
+          mainWindow.webContents.send('scan-progress', { current, total });
+        }
+      });
+      scannedDirs++;
+    } catch (err) {
+      errors.push(`${dir}: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   // Import individual files to managed folder
@@ -623,7 +637,7 @@ handleTrusted('import-files-by-path', async (_event, filePaths: string[]) => {
 
   return {
     library: dbToLibrary(libraryDb),
-    imported: imported + dirs.length,
+    imported: imported + scannedDirs,
     skipped: fileResult.skipped,
     errors,
   };

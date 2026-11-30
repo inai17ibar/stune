@@ -61,9 +61,11 @@ function getDefaultMasterFolder(): string {
   return path.join(app.getPath('music'), 'sTunes');
 }
 
+export const CURRENT_DB_VERSION = 1;
+
 function createEmptyDb(): LibraryDatabase {
   return {
-    version: 1,
+    version: CURRENT_DB_VERSION,
     libraryPaths: [],
     masterFolder: getDefaultMasterFolder(),
     lastScanned: new Date().toISOString(),
@@ -124,14 +126,28 @@ function coverArtToDataUri(coverArt: string | null): string | null {
  */
 async function migrateOldDb(): Promise<void> {
   const newDbPath = getDbPath();
+  let data: string | null = null;
   try {
-    await fs.promises.access(newDbPath);
+    data = await fs.promises.readFile(newDbPath, 'utf-8');
+  } catch (err) {
+    // Only a missing file falls through to looking for old DBs (#44).
+    // Any other read error: leave the file alone for loadLibraryDb to handle.
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') return;
+  }
+  if (data !== null) {
     // New DB already exists, check if it has meaningful data
-    const data = await fs.promises.readFile(newDbPath, 'utf-8');
-    const db = JSON.parse(data) as LibraryDatabase;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(data);
+    } catch {
+      // Exists but unparseable: never copy an old DB over it (#44).
+      return;
+    }
+    // Anything loadLibraryDb would quarantine (bad shape, unsupported version)
+    // must be left alone so it can be quarantined, not overwritten (#44).
+    if (validateParsedDb(parsed) !== null) return;
+    const db = parsed as unknown as LibraryDatabase;
     if (Object.keys(db.tracks).length > 0) return; // Has data, skip migration
-  } catch {
-    // New DB doesn't exist, that's fine
   }
 
   // Look for old DB in sibling directories
@@ -159,20 +175,171 @@ async function migrateOldDb(): Promise<void> {
   }
 }
 
-export async function loadLibraryDb(): Promise<LibraryDatabase> {
+// ===== Load error state (#44) =====
+
+export interface LibraryDbLoadError {
+  /** Complete user-facing Japanese sentence */
+  message: string;
+  quarantinedTo: string | null;
+  saveBlocked: boolean;
+  reason: 'parse' | 'read' | 'version' | 'shape';
+}
+
+let lastLoadError: LibraryDbLoadError | null = null;
+let saveBlocked = false;
+
+export function getLibraryDbLoadError(): LibraryDbLoadError | null {
+  return lastLoadError;
+}
+
+function clearLoadErrorState(): void {
+  lastLoadError = null;
+  saveBlocked = false;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Validate a JSON-parsed library DB. Returns the reason it is unusable, or null
+ * if it can be loaded. Shared by loadLibraryDb and migrateOldDb so migration
+ * never overwrites a file that loading would quarantine.
+ */
+function validateParsedDb(parsed: unknown): 'shape' | 'version' | null {
+  if (!isPlainObject(parsed) || !isPlainObject(parsed.tracks)) return 'shape';
+  if (parsed.libraryPaths !== undefined) {
+    if (!Array.isArray(parsed.libraryPaths)) return 'shape';
+    if (!parsed.libraryPaths.every((p) => typeof p === 'string')) return 'shape';
+  }
+  for (const track of Object.values(parsed.tracks)) {
+    if (!isPlainObject(track)) return 'shape';
+    // Fields downstream code dereferences unconditionally (coverArt.startsWith
+    // in the save path and in dbToLibrary) must have the expected type when
+    // present; legacy records may omit them.
+    if (track.coverArt !== undefined && track.coverArt !== null && typeof track.coverArt !== 'string') {
+      return 'shape';
+    }
+    if (track.tags !== undefined && !Array.isArray(track.tags)) return 'shape';
+  }
+  if (parsed.version !== undefined && parsed.version !== CURRENT_DB_VERSION) return 'version';
+  return null;
+}
+
+/**
+ * The DB file exists but cannot be used. Move it aside so the next save can't
+ * overwrite it; if that fails, block saving for the rest of the process.
+ */
+async function handleCorruptDb(
+  dbPath: string,
+  reason: LibraryDbLoadError['reason'],
+  error: unknown
+): Promise<LibraryDatabase> {
+  console.error(`Library DB could not be loaded (${reason}): ${dbPath}`, error);
+  const quarantinePath = dbPath + '.corrupt-' + new Date().toISOString().replace(/[:.]/g, '-');
+  try {
+    await fs.promises.rename(dbPath, quarantinePath);
+    saveBlocked = false;
+    lastLoadError = {
+      message:
+        `ライブラリデータベースを読み込めませんでした。元のファイルは「${path.basename(quarantinePath)}」に退避し、空のライブラリで起動しました。`,
+      quarantinedTo: quarantinePath,
+      saveBlocked: false,
+      reason,
+    };
+  } catch (renameErr) {
+    console.error(`Failed to quarantine corrupt library DB: ${dbPath}`, renameErr);
+    saveBlocked = true;
+    lastLoadError = {
+      message:
+        'ライブラリデータベースを読み込めず、バックアップも作成できませんでした。元のファイルを上書きしないよう、ライブラリの保存を停止しています。',
+      quarantinedTo: null,
+      saveBlocked: true,
+      reason,
+    };
+  }
+  return createEmptyDb();
+}
+
+// ===== DB file lock (#44) =====
+// Serializes the operations that read-and-maybe-quarantine the DB file (load)
+// against the operation that atomically replaces it (save rename). Without
+// this, a save finishing while a load is quarantining a corrupt file could
+// replace the live file first, and the quarantine rename would then move the
+// newly saved snapshot instead of the file that failed validation.
+// Neither side calls the other while holding the lock, so this cannot deadlock.
+let dbFileLockChain: Promise<void> = Promise.resolve();
+
+function withDbFileLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = dbFileLockChain.then(fn, fn);
+  dbFileLockChain = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
+
+let loadInFlight: Promise<LibraryDatabase> | null = null;
+
+/**
+ * Concurrent callers share one in-flight load, so two loads of a corrupt file
+ * can't race the quarantine rename (the loser would fail the rename and flip
+ * the state to saveBlocked after a successful quarantine).
+ */
+export function loadLibraryDb(): Promise<LibraryDatabase> {
+  if (loadInFlight) return loadInFlight;
+  const p: Promise<LibraryDatabase> = withDbFileLock(() => doLoadLibraryDb()).finally(() => {
+    if (loadInFlight === p) loadInFlight = null;
+  });
+  loadInFlight = p;
+  return p;
+}
+
+async function doLoadLibraryDb(): Promise<LibraryDatabase> {
   await migrateOldDb();
   const dbPath = getDbPath();
+
+  let data: string;
   try {
-    const data = await fs.promises.readFile(dbPath, 'utf-8');
-    const db = JSON.parse(data) as LibraryDatabase;
-    // Migration: add masterFolder for existing DBs
-    if (!db.masterFolder) {
-      db.masterFolder = getDefaultMasterFolder();
+    data = await fs.promises.readFile(dbPath, 'utf-8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      // First run: no DB yet.
+      clearLoadErrorState();
+      return createEmptyDb();
     }
-    return db;
-  } catch {
-    return createEmptyDb();
+    return handleCorruptDb(dbPath, 'read', err);
   }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(data);
+  } catch (err) {
+    return handleCorruptDb(dbPath, 'parse', err);
+  }
+
+  const invalid = validateParsedDb(parsed);
+  if (invalid === 'shape') {
+    return handleCorruptDb(dbPath, 'shape', new Error('Unexpected library DB structure'));
+  }
+  if (invalid === 'version') {
+    return handleCorruptDb(
+      dbPath,
+      'version',
+      new Error(`Unsupported library DB version: ${String((parsed as { version?: unknown }).version)}`)
+    );
+  }
+
+  const db = parsed as unknown as LibraryDatabase;
+  // Legacy files without a version field are treated as version 1.
+  if (db.version === undefined) db.version = CURRENT_DB_VERSION;
+  if (db.libraryPaths === undefined) db.libraryPaths = [];
+  // Migration: add masterFolder for existing DBs
+  if (!db.masterFolder) {
+    db.masterFolder = getDefaultMasterFolder();
+  }
+  clearLoadErrorState();
+  return db;
 }
 
 /**
@@ -185,7 +352,17 @@ export async function loadLibraryDb(): Promise<LibraryDatabase> {
  */
 const coverArtProcessed = new WeakSet<TrackRecord>();
 
+const SAVE_BLOCKED_MESSAGE =
+  '破損したライブラリデータベースをバックアップできなかったため、上書きを防ぐために保存を停止しています。';
+
 async function doSaveLibraryDb(db: LibraryDatabase): Promise<void> {
+  return withDbFileLock(() => doSaveLibraryDbLocked(db));
+}
+
+async function doSaveLibraryDbLocked(db: LibraryDatabase): Promise<void> {
+  // Checked here (not only in saveLibraryDb) so saves already in flight and
+  // queued follow-ups started via runSave also honour the block (#44).
+  if (saveBlocked) throw new Error(SAVE_BLOCKED_MESSAGE);
   const dbPath = getDbPath();
   const dir = path.dirname(dbPath);
   await fs.promises.mkdir(dir, { recursive: true });
@@ -204,6 +381,8 @@ async function doSaveLibraryDb(db: LibraryDatabase): Promise<void> {
   // and faster to write at 100k tracks (#60). Older pretty-printed files still load.
   const tmpPath = dbPath + '.tmp';
   await fs.promises.writeFile(tmpPath, JSON.stringify(db), 'utf-8');
+  // A load may have blocked saving while this write was in progress.
+  if (saveBlocked) throw new Error(SAVE_BLOCKED_MESSAGE);
   await fs.promises.rename(tmpPath, dbPath);
 }
 
@@ -240,6 +419,9 @@ function runSave(db: LibraryDatabase): Promise<void> {
 }
 
 export function saveLibraryDb(db: LibraryDatabase): Promise<void> {
+  if (saveBlocked) {
+    return Promise.reject(new Error(SAVE_BLOCKED_MESSAGE));
+  }
   if (!saveInFlight) {
     return runSave(db);
   }
@@ -257,12 +439,28 @@ export function saveLibraryDb(db: LibraryDatabase): Promise<void> {
   return promise;
 }
 
-async function walkDirectory(dir: string): Promise<string[]> {
+/**
+ * Recursively collect supported audio files under `dir`.
+ * - Top-level readdir failure throws (the folder is unreadable, e.g. an unmounted
+ *   drive) so callers never mistake it for an empty folder (#41).
+ * - Subdirectory readdir failure records the directory in `unreadableDirs` and
+ *   contributes no files for that subtree.
+ */
+async function walkDirectory(
+  dir: string,
+  unreadableDirs: string[],
+  isTopLevel = true
+): Promise<string[]> {
   const files: string[] = [];
   let entries;
   try {
     entries = await fs.promises.readdir(dir, { withFileTypes: true });
-  } catch {
+  } catch (err) {
+    if (isTopLevel) {
+      const reason = err instanceof Error ? err.message : String(err);
+      throw new Error(`Cannot read library folder ${dir}: ${reason}`, { cause: err });
+    }
+    unreadableDirs.push(dir);
     return files;
   }
 
@@ -270,7 +468,7 @@ async function walkDirectory(dir: string): Promise<string[]> {
     if (entry.name.startsWith('.')) continue;
     const fullPath = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      const subFiles = await walkDirectory(fullPath);
+      const subFiles = await walkDirectory(fullPath, unreadableDirs, false);
       // Push element-wise: spreading >~125k entries throws RangeError (#59).
       for (const subFile of subFiles) files.push(subFile);
     } else if (isSupportedAudioFile(entry.name)) {
@@ -289,11 +487,14 @@ export async function scanFolderIntoDb(
   folderPath: string,
   onProgress?: (current: number, total: number) => void
 ): Promise<LibraryDatabase> {
+  // Walk before mutating anything: if the folder can't be read, this throws and
+  // the DB (tracks and libraryPaths) is left untouched (#41).
+  const unreadableDirs: string[] = [];
+  const audioFiles = await walkDirectory(folderPath, unreadableDirs);
+
   if (!db.libraryPaths.includes(folderPath)) {
     db.libraryPaths.push(folderPath);
   }
-
-  const audioFiles = await walkDirectory(folderPath);
   // Kept low on purpose: a single malformed file can make the parser allocate
   // far more than its file size, and the batch multiplies that by batchSize.
   const batchSize = 4;
@@ -351,10 +552,14 @@ export async function scanFolderIntoDb(
 
   // Remove tracks that no longer exist on disk (only for this folder).
   // Use a Set: scanning the array per track made this O(tracks × files) (#56).
+  // Tracks inside unreadable subdirectories are kept: we can't tell whether
+  // they still exist (#41).
   const audioFileSet = new Set(audioFiles);
+  const isInUnreadableDir = (filePath: string) =>
+    unreadableDirs.some((d) => filePath === d || filePath.startsWith(d + path.sep));
   for (const filePath of Object.keys(db.tracks)) {
     if (filePath.startsWith(folderPath)) {
-      if (!audioFileSet.has(filePath)) {
+      if (!audioFileSet.has(filePath) && !isInUnreadableDir(filePath)) {
         delete db.tracks[filePath];
       }
     }
