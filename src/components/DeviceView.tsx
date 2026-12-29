@@ -107,6 +107,7 @@ export default function DeviceView() {
   } = useStore();
 
   // ---- Shared state -------------------------------------------------------
+  const [scanProgress, setScanProgress] = useState<{ current: number; total: number } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [syncOpen, setSyncOpen] = useState(false);
@@ -126,6 +127,20 @@ export default function DeviceView() {
   const [downloadingFile, setDownloadingFile] = useState<string | null>(null);
   const [audioSrc, setAudioSrc] = useState<string | null>(null);
   const [audioName, setAudioName] = useState<string>('');
+
+  // ---- Scan progress ------------------------------------------------------
+  // The device scan re-reads metadata over USB; show "N / M" instead of a
+  // silent spinner (#80).
+  useEffect(() => {
+    if (!window.stune) return;
+    return window.stune.onScanProgress((progress) => setScanProgress(progress));
+  }, []);
+
+  // Clear when the scan finishes, not when it starts: the first progress event
+  // can land before React commits the isScanning flip.
+  useEffect(() => {
+    if (!isScanning) setScanProgress(null);
+  }, [isScanning]);
 
   // ---- Derived values (must be before early returns) ----------------------
   const isUsb = activeDevice ? !isMtpDevice(activeDevice.mountPath) : false;
@@ -416,7 +431,17 @@ export default function DeviceView() {
     return (
       <div className="empty-state center">
         <div className="spinner large" />
-        <p>Scanning device...</p>
+        <p>
+          Scanning device...
+          {scanProgress && scanProgress.total > 0 && (
+            <>
+              {' '}
+              <span className="scan-progress-count">
+                {scanProgress.current} / {scanProgress.total} 曲
+              </span>
+            </>
+          )}
+        </p>
       </div>
     );
   }
