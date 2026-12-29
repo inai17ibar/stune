@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { isSupportedAudioFile } from './metadata';
-import type { LibraryDatabase } from './libraryDb';
+import { bumpTracksRevision, type LibraryDatabase } from './libraryDb';
 
 export function isWithin(root: string, file: string): boolean {
   const relative = path.relative(root, file);
@@ -47,7 +47,11 @@ export async function deleteLibraryTracks(db: LibraryDatabase, files: unknown, f
     throw new Error('Invalid deletion request');
   }
   const errors: string[] = [];
-  let deletedCount = 0;
+  /**
+   * The paths actually removed from the DB. Returned so the handler can answer
+   * with a delta instead of the whole library (#81).
+   */
+  const removedFilePaths: string[] = [];
   for (const file of new Set<string>(files)) {
     try {
       if (!Object.prototype.hasOwnProperty.call(db.tracks, file) || db.tracks[file].filePath !== file) {
@@ -60,12 +64,13 @@ export async function deleteLibraryTracks(db: LibraryDatabase, files: unknown, f
         }
       }
       delete db.tracks[file];
-      deletedCount++;
+      bumpTracksRevision(db);
+      removedFilePaths.push(file);
     } catch (error: any) {
       errors.push(`${file}: ${error.message}`);
     }
   }
-  return { deletedCount, errors };
+  return { deletedCount: removedFilePaths.length, errors, removedFilePaths };
 }
 
 /** MTP paths use POSIX separators regardless of the host platform. */

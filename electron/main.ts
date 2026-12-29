@@ -21,6 +21,9 @@ import {
   updateTrackCustomMeta,
   dbToLibrary,
   getLibraryDbLoadError,
+  dbToLibraryMeta,
+  getTracksRevision,
+  tracksUnderFolder,
   type LibraryDatabase,
 } from './services/libraryDb';
 
@@ -410,18 +413,25 @@ handleTrusted(
   }
 );
 
-// Delete tracks from the library DB, optionally also from disk, then return updated library
+// Delete tracks from the library DB, optionally also from disk.
+// Answers with the removed file paths, not the whole library: rebuilding and
+// structured-cloning a 100k-track library for a one-track delete stalled the
+// main process for ~1.7 s and pushed ~132 MB over IPC (#81). The renderer
+// applies the delta to the library it already holds.
 handleTrusted(
   'delete-library-tracks',
   async (_event, args: { filePaths: string[]; fromDisk: boolean }) => {
     if (!libraryDb) {
       libraryDb = await loadLibraryDb();
     }
-    const { deletedCount, errors } = await deleteLibraryTracks(libraryDb, args.filePaths, args.fromDisk);
+    const { deletedCount, errors, removedFilePaths } = await deleteLibraryTracks(
+      libraryDb,
+      args.filePaths,
+      args.fromDisk
+    );
 
     await saveLibraryDb(libraryDb);
-    const library = dbToLibrary(libraryDb);
-    return { library, deletedCount, errors };
+    return { removedFilePaths, deletedCount, errors };
   }
 );
 
@@ -458,6 +468,7 @@ handleTrusted('rescan-library', async () => {
   // A folder that can't be read (e.g. unmounted drive) is reported and skipped;
   // its tracks are kept untouched (#41).
   const errors: string[] = [];
+  const revisionBefore = getTracksRevision(libraryDb);
   for (const folderPath of [...libraryDb.libraryPaths]) {
     try {
       libraryDb = await scanFolderIntoDb(libraryDb, folderPath, (current, total) => {
@@ -470,17 +481,28 @@ handleTrusted('rescan-library', async () => {
     }
   }
   await saveLibraryDb(libraryDb);
-  return { library: dbToLibrary(libraryDb), errors };
+  // A rescan that found nothing new must not answer with a full-library payload:
+  // at 100k tracks that was ~1.7 s of main-process work and ~132 MB of IPC for
+  // zero changes (#81). `library: null` means "keep what you have".
+  const changed = getTracksRevision(libraryDb) !== revisionBefore;
+  return {
+    library: changed ? dbToLibrary(libraryDb) : null,
+    meta: dbToLibraryMeta(libraryDb),
+    errors,
+  };
 });
 
-// Remove a folder from the library
+// Remove a folder from the library.
+// Like delete-library-tracks, this answers with the removed file paths so the
+// renderer can patch its copy instead of receiving every remaining track (#81).
 handleTrusted('remove-library-folder', async (_event, folderPath: string) => {
   if (!libraryDb) {
     libraryDb = await loadLibraryDb();
   }
+  const removedFilePaths = tracksUnderFolder(libraryDb, folderPath);
   libraryDb = removeFolderFromDb(libraryDb, folderPath);
   await saveLibraryDb(libraryDb);
-  return dbToLibrary(libraryDb);
+  return { removedFilePaths, meta: dbToLibraryMeta(libraryDb) };
 });
 
 // Update custom metadata for a track (rating, tags, etc.)
@@ -533,7 +555,10 @@ handleTrusted('set-master-folder', async () => {
     libraryDb.libraryPaths.push(libraryDb.masterFolder);
   }
   await saveLibraryDb(libraryDb);
-  return { masterFolder: libraryDb.masterFolder, library: dbToLibrary(libraryDb) };
+  // No track is added or removed here, only the folder list — so there is
+  // nothing to resend but the metadata (#81). The folders themselves are picked
+  // up by the next rescan, as before.
+  return { masterFolder: libraryDb.masterFolder, meta: dbToLibraryMeta(libraryDb) };
 });
 
 // Browse MTP device directory (filtered)

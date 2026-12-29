@@ -10,7 +10,7 @@ import * as path from 'path';
 import { readTrackMetadata } from './metadata';
 import { sanitizePathSegment } from './syncDiff';
 import { assertPathInside } from './pathGuard';
-import type { LibraryDatabase, TrackRecord } from './libraryDb';
+import { bumpTracksRevision, type LibraryDatabase, type TrackRecord } from './libraryDb';
 
 export interface ImportResult {
   /** Files actually copied into the master folder */
@@ -96,6 +96,7 @@ export async function importFilesIntoDb(
       const destMeta = await readTrackMetadata(destPath);
       const stats = await fs.promises.stat(destPath);
       db.tracks[destPath] = mergeTrackRecord(db.tracks[destPath], destMeta, stats.mtimeMs);
+      bumpTracksRevision(db);
     } catch (err: any) {
       errors.push(`${fileName}: ${err.message}`);
     } finally {

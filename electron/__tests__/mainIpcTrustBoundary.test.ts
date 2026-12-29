@@ -29,6 +29,9 @@ vi.mock('../services/device', () => ({ watchDevices: vi.fn(), getConnectedWalkma
 vi.mock('../services/libraryDb', () => ({
   loadLibraryDb: async () => state.db, saveLibraryDb: (...args: any[]) => state.save(...args),
   dbToLibrary: (db: any) => db, scanFolderIntoDb: vi.fn(), removeFolderFromDb: vi.fn(), updateTrackCustomMeta: vi.fn(),
+  dbToLibraryMeta: (db: any) => ({ rootPath: db.libraryPaths.join('; '), libraryPaths: db.libraryPaths, masterFolder: db.masterFolder, lastScanned: db.lastScanned }),
+  getTracksRevision: () => 0, bumpTracksRevision: vi.fn(),
+  tracksUnderFolder: (db: any, folder: string) => Object.keys(db.tracks).filter((p) => p.startsWith(folder)),
 }));
 vi.mock('../services/mtp', async (importOriginal) => ({
   ...await importOriginal<typeof import('../services/mtp')>(),

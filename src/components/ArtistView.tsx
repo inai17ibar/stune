@@ -6,7 +6,7 @@ import type { Album } from '../types';
 export default function ArtistView() {
   const {
     library,
-    setLibrary,
+    removeLibraryTracks,
     searchQuery,
     devices,
     selectedTracks,
@@ -79,12 +79,11 @@ export default function ArtistView() {
     setIsDeleting(true);
     try {
       const result = await window.stune.deleteLibraryTracks(filePaths, fromDisk);
-      if (result.library) {
-        setLibrary(result.library);
+      if (result.removedFilePaths.length > 0) {
+        removeLibraryTracks(result.removedFilePaths);
         if (selectedAlbumInArtist) {
-          const remaining = selectedAlbumInArtist.tracks.filter(
-            (t) => !filePaths.includes(t.filePath)
-          );
+          const removed = new Set(result.removedFilePaths);
+          const remaining = selectedAlbumInArtist.tracks.filter((t) => !removed.has(t.filePath));
           if (remaining.length === 0) {
             setSelectedAlbumInArtist(null);
           }

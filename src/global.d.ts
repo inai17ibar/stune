@@ -4,8 +4,19 @@ interface STuneAPI {
   // Library DB (persistent JSON storage)
   loadLibraryDb: () => Promise<any | null>;
   addLibraryFolder: (folderPath: string) => Promise<any>;
-  rescanLibrary: () => Promise<{ library: any; errors: string[] }>;
-  removeLibraryFolder: (folderPath: string) => Promise<any>;
+  /**
+   * `library` is null when the rescan found no track changes: there is nothing
+   * to resend, so the renderer keeps the library it already has (#81).
+   */
+  rescanLibrary: () => Promise<{
+    library: any | null;
+    meta: import('./types').LibraryMeta;
+    errors: string[];
+  }>;
+  /** Answers with a delta: the removed paths, not the surviving library (#81). */
+  removeLibraryFolder: (
+    folderPath: string
+  ) => Promise<{ removedFilePaths: string[]; meta: import('./types').LibraryMeta }>;
   updateTrackMeta: (
     filePath: string,
     updates: Partial<{
@@ -17,7 +28,10 @@ interface STuneAPI {
     }>
   ) => Promise<any>;
   getLibraryDbPath: () => Promise<string>;
-  setMasterFolder: () => Promise<{ masterFolder: string; library: any } | null>;
+  setMasterFolder: () => Promise<{
+    masterFolder: string;
+    meta: import('./types').LibraryMeta;
+  } | null>;
 
   // Device
   getDevices: () => Promise<any[]>;
@@ -60,10 +74,11 @@ interface STuneAPI {
     sourcePaths: string[],
     deviceMountPath: string
   ) => Promise<{ success: boolean; copiedCount: number; errors: string[] }>;
+  /** Answers with a delta: the removed paths, not the surviving library (#81). */
   deleteLibraryTracks: (
     filePaths: string[],
     fromDisk: boolean
-  ) => Promise<{ library: any; deletedCount: number; errors: string[] }>;
+  ) => Promise<{ removedFilePaths: string[]; deletedCount: number; errors: string[] }>;
   deleteDeviceTracks: (
     mountPath: string,
     filePaths: string[]

@@ -16,6 +16,8 @@ export default function Sidebar() {
     isScanning,
     setIsScanning,
     setLibrary,
+    removeLibraryTracks,
+    patchLibraryMeta,
     errorMessage,
     setErrorMessage,
     connectionToast,
@@ -84,7 +86,10 @@ export default function Sidebar() {
     setIsScanning(true);
     try {
       const result = await window.stune.rescanLibrary();
-      setLibrary(result.library);
+      // `library` is null when nothing changed: keep the one we already have
+      // instead of swapping in an identical full-library payload (#81).
+      if (result.library) setLibrary(result.library);
+      else patchLibraryMeta(result.meta);
       if (result.errors.length > 0) {
         showError(
           `次のフォルダを読み込めなかったため、スキャンをスキップしました（登録済みの曲は保持されています）: ${result.errors.join(' / ')}`
@@ -101,8 +106,9 @@ export default function Sidebar() {
   const handleRemoveFolder = async (folderPath: string) => {
     if (!window.stune) return;
     try {
-      const lib = await window.stune.removeLibraryFolder(folderPath);
-      setLibrary(lib);
+      const result = await window.stune.removeLibraryFolder(folderPath);
+      removeLibraryTracks(result.removedFilePaths);
+      patchLibraryMeta(result.meta);
     } catch (err: any) {
       console.error('Failed to remove folder:', err);
       showError(`フォルダの削除に失敗しました: ${err?.message || err}`);
@@ -294,9 +300,9 @@ export default function Sidebar() {
                 onClick={async () => {
                   if (!window.stune) return;
                   const result = await window.stune.setMasterFolder();
-                  if (result) {
-                    setLibrary(result.library);
-                  }
+                  // Changing the master folder touches no track, so there is
+                  // nothing to resend but the metadata (#81).
+                  if (result) patchLibraryMeta(result.meta);
                 }}
                 title="マスターフォルダを変更"
               >
