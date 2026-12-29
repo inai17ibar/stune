@@ -1689,6 +1689,12 @@ body {
   font-size: 14px;
 }
 
+/* Scan progress counter shown next to "Scanning device..." (#80) */
+.scan-progress-count {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
 /* ===== Spinner ===== */
 .spinner {
   width: 16px;

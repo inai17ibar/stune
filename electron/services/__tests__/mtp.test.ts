@@ -370,6 +370,46 @@ describe('scanMtpDevice', () => {
     expect(internal).toMatchObject({ totalSpace: 1000, freeSpace: 400, usedSpace: 600 });
   });
 
+  it('drops deleted tracks from the snapshot without re-walking the device (#80)', async () => {
+    const { scanMtpDevice, removeTracksFromMtpSnapshot } = await loadMtp();
+    const file = (fullPath: string, size = 100) => ({
+      objectId: 2, name: fullPath.split('/').pop(), fullPath, size, isDir: false,
+    });
+    const tree: Record<string, any[]> = {
+      '/MUSIC': [file('/MUSIC/one.flac', 10), file('/MUSIC/two.flac', 20)],
+    };
+    const requests = mockMtpCli((req) => {
+      if (req.cmd === 'list_storages') {
+        return {
+          stdout: JSON.stringify({
+            deviceName: 'NW-A306',
+            storages: [{ storageId: '65537', description: '', maxCapacity: 1000, freeSpaceInBytes: 400 }],
+          }) + '\n',
+        };
+      }
+      return { stdout: JSON.stringify({ files: tree[req.path] ?? [] }) + '\n' };
+    });
+
+    const before = await scanMtpDevice('mtp://65537');
+    expect(before.tracks).toHaveLength(2);
+    const walkRequests = requests.length;
+
+    const after = await removeTracksFromMtpSnapshot('mtp://65537', ['mtp://65537/MUSIC/one.flac']);
+
+    expect(after).not.toBeNull();
+    expect(after!.tracks.map((t: any) => t.filePath)).toEqual(['mtp://65537/MUSIC/two.flac']);
+    expect(after!.albums.reduce((n: number, a: any) => n + a.tracks.length, 0)).toBe(1);
+    // Only the cheap capacity lookup, no directory listing at all.
+    expect(requests.slice(walkRequests).every((r) => r.cmd === 'list_storages')).toBe(true);
+    expect(requests.slice(walkRequests).filter((r) => r.cmd !== 'list_storages')).toEqual([]);
+  });
+
+  it('returns null when there is no snapshot to amend (#80)', async () => {
+    const { removeTracksFromMtpSnapshot } = await loadMtp();
+    expect(await removeTracksFromMtpSnapshot('mtp://65537', ['mtp://65537/MUSIC/x.flac'])).toBeNull();
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
   it('throws when the storage is not found, and still closes the session', async () => {
     const { scanMtpDevice, mtpDisconnect } = await loadMtp();
     mockMtpCli(() => ({ stdout: JSON.stringify({ storages: [] }) + '\n' }));

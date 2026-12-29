@@ -509,11 +509,8 @@ async function listFilesWith(
   return res.files ?? [];
 }
 
-/**
- * MTP デバイスをスキャンし、USB 用 scanDevice と同じ形のオブジェクトを返す。
- * 音楽ファイルは MTP 上を再帰的に列挙し、メタデータはファイル名ベースの最小限のみ。
- */
-export async function scanMtpDevice(mountPath: string): Promise<{
+/** USB 用 scanDevice と同じ形のデバイススナップショット。 */
+export interface MtpDeviceSnapshot {
   name: string;
   mountPath: string;
   musicPath: string;
@@ -522,7 +519,32 @@ export async function scanMtpDevice(mountPath: string): Promise<{
   freeSpace: number;
   tracks: any[];
   albums: any[];
-}> {
+}
+
+/** Last scanMtpDevice result per mount path, so deletions need no rescan (#80). */
+const mtpSnapshots = new Map<string, MtpDeviceSnapshot>();
+
+function groupMtpAlbums(tracks: any[]): any[] {
+  const albumMap = new Map<string, any[]>();
+  for (const t of tracks) {
+    const key = t.album || 'Unknown Album';
+    if (!albumMap.has(key)) albumMap.set(key, []);
+    albumMap.get(key)!.push(t);
+  }
+  return Array.from(albumMap.entries()).map(([name, albumTracks]) => ({
+    name,
+    artist: albumTracks[0]?.artist || '',
+    year: undefined,
+    tracks: albumTracks,
+    coverArt: null,
+  }));
+}
+
+/**
+ * MTP デバイスをスキャンし、USB 用 scanDevice と同じ形のオブジェクトを返す。
+ * 音楽ファイルは MTP 上を再帰的に列挙し、メタデータはファイル名ベースの最小限のみ。
+ */
+export async function scanMtpDevice(mountPath: string): Promise<MtpDeviceSnapshot> {
   if (!isMtpPath(mountPath)) throw new Error('Not MTP path');
   // スキャン全体（デバイス検索 + 全ディレクトリ列挙）を 1 プロセス / 1 MTP セッションで行う
   const session = createMtpSession();
@@ -578,21 +600,7 @@ export async function scanMtpDevice(mountPath: string): Promise<{
     coverArt: null,
   }));
 
-  const albumMap = new Map<string, any[]>();
-  for (const t of tracks) {
-    const key = t.album || 'Unknown Album';
-    if (!albumMap.has(key)) albumMap.set(key, []);
-    albumMap.get(key)!.push(t);
-  }
-  const albums = Array.from(albumMap.entries()).map(([name, albumTracks]) => ({
-    name,
-    artist: albumTracks[0]?.artist || '',
-    year: undefined,
-    tracks: albumTracks,
-    coverArt: null,
-  }));
-
-  return {
+  const device = {
     name: dev.name,
     mountPath,
     musicPath,
@@ -600,8 +608,65 @@ export async function scanMtpDevice(mountPath: string): Promise<{
     usedSpace,
     freeSpace,
     tracks,
-    albums,
+    albums: groupMtpAlbums(tracks),
   };
+
+  mtpSnapshots.set(mountPath, device);
+  return device;
+}
+
+/**
+ * Drop the given files from the remembered MTP snapshot (#80).
+ *
+ * A full `scanMtpDevice` walks every directory over a fresh MTP session, which
+ * is far too expensive to pay for each deleted track. We already know which
+ * paths went away. Returns null when there is no snapshot to amend, so the
+ * caller can fall back to a full scan.
+ */
+export async function removeTracksFromMtpSnapshot(
+  mountPath: string,
+  removedPaths: string[]
+): Promise<MtpDeviceSnapshot | null> {
+  const snapshot = mtpSnapshots.get(mountPath);
+  if (!snapshot) return null;
+
+  const removed = new Set(removedPaths);
+  const tracks = snapshot.tracks.filter((t: any) => !removed.has(t.filePath));
+
+  // Capacity changes when files go away; listing devices is one cheap call
+  // compared with re-walking the whole storage.
+  let { totalSpace, freeSpace } = snapshot;
+  try {
+    const storageId = getStorageIdFromMtpPath(mountPath);
+    const devices = await getMtpDevices();
+    const dev = devices.find((d) => getStorageIdFromMtpPath(d.mountPath) === storageId);
+    const storage =
+      dev?.storages.find((s) => String(s.storageId) === storageId) ?? dev?.storages[0];
+    if (storage) {
+      totalSpace = storage.maxCapacity;
+      freeSpace = storage.freeSpaceInBytes;
+    }
+  } catch {
+    // Keep the previous figures if the device can't be queried right now.
+  }
+
+  const device: MtpDeviceSnapshot = {
+    ...snapshot,
+    totalSpace,
+    freeSpace,
+    usedSpace: totalSpace - freeSpace,
+    tracks,
+    albums: groupMtpAlbums(tracks),
+  };
+
+  mtpSnapshots.set(mountPath, device);
+  return device;
+}
+
+/** Forget the remembered MTP snapshot (tests, device removal). */
+export function clearMtpSnapshot(mountPath?: string): void {
+  if (mountPath === undefined) mtpSnapshots.clear();
+  else mtpSnapshots.delete(mountPath);
 }
 
 /**

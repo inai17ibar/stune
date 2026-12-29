@@ -2,12 +2,12 @@ import { app, BrowserWindow, ipcMain, dialog, shell, protocol, net } from 'elect
 import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
-import { scanDevice } from './services/library';
+import { scanDevice, removeTracksFromDeviceSnapshot } from './services/library';
 import { getConnectedWalkman, watchDevices, refreshDevices } from './services/device';
 import { ejectDevice } from './services/eject';
 import { copyTracks } from './services/transfer';
 import { sanitizePathSegment, buildTransferFileName, computeSyncPlan } from './services/syncDiff';
-import { scanMtpDevice, isMtpPath, mtpUpload, openMtpSession, isMtpCliAvailable, mtpBrowse, mtpDownloadFile, getMtpDevices, mtpDeleteFiles } from './services/mtp';
+import { scanMtpDevice, isMtpPath, mtpUpload, openMtpSession, isMtpCliAvailable, mtpBrowse, mtpDownloadFile, getMtpDevices, mtpDeleteFiles, removeTracksFromMtpSnapshot } from './services/mtp';
 import { assertPathInside, isDevicePathInside } from './services/pathGuard';
 import { deleteLibraryTracks, validateAudioDeletion, validateMtpDeletion, isWithin } from './services/fileDeletion';
 import { secureWebContents, isAppDocument } from './services/windowSecurity';
@@ -145,7 +145,13 @@ handleTrusted('is-mtp-cli-available', () => isMtpCliAvailable());
 // Scan a specific Walkman device（USB マウント or MTP）
 handleTrusted('scan-device', async (_event, mountPath: string) => {
   if (isMtpPath(mountPath)) return await scanMtpDevice(mountPath);
-  return await scanDevice(mountPath);
+  // Scanning hundreds of tracks over USB 2.0 takes a while: tell the UI how
+  // far along it is instead of showing a silent spinner (#80).
+  return await scanDevice(mountPath, {
+    onProgress: (current, total) => {
+      if (mainWindow) mainWindow.webContents.send('scan-progress', { current, total });
+    },
+  });
 });
 
 // Compute a sync plan: diff the library against a device's current contents
@@ -356,8 +362,16 @@ handleTrusted(
       const storageId = args.mountPath.replace('mtp://', '').split('/')[0];
       const mtpPaths = args.filePaths.map((file) => validateMtpDeletion(args.mountPath, file));
       const result = await mtpDeleteFiles(storageId, mtpPaths);
+      // Amend the snapshot we already have rather than re-walking the device (#80).
       let device: any = null;
-      try { device = await scanMtpDevice(args.mountPath); } catch { /* ignore */ }
+      try {
+        // Only the all-or-nothing case is safe to amend; a partial failure
+        // leaves us unsure which paths survived, so rescan then.
+        device = result.success
+          ? await removeTracksFromMtpSnapshot(args.mountPath, args.filePaths)
+          : null;
+        if (!device) device = await scanMtpDevice(args.mountPath);
+      } catch { /* ignore */ }
       return {
         success: result.success,
         deletedCount: result.deletedCount,
@@ -368,6 +382,7 @@ handleTrusted(
 
     // USB-mounted device
     const errors: string[] = [];
+    const deletedPaths: string[] = [];
     for (const filePath of args.filePaths) {
       try {
         const musicRoots = ['MUSIC', 'Music', 'music'].map((name) => path.join(args.mountPath, name));
@@ -380,6 +395,8 @@ handleTrusted(
         }
         await validateAudioDeletion(filePath, allowedRoots);
         await fs.promises.unlink(filePath);
+        // The file is gone from here on, even if tidying up its folders fails.
+        deletedPaths.push(filePath);
 
         // Clean up empty parent directories up to the MUSIC folder
         const musicRoot = path.join(args.mountPath, 'MUSIC');
@@ -398,8 +415,11 @@ handleTrusted(
       }
     }
 
-    // Rescan device to get updated track list
-    const updatedDevice = await scanDevice(args.mountPath);
+    // Drop the deleted paths from the snapshot we already have. A full rescan
+    // here would re-parse every track on the device for each deleted file (#80).
+    const updatedDevice =
+      (await removeTracksFromDeviceSnapshot(args.mountPath, deletedPaths)) ??
+      (await scanDevice(args.mountPath));
 
     return {
       success: errors.length === 0,
