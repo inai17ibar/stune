@@ -1,8 +1,10 @@
 import { create } from 'zustand';
+import { removeTracksFromLibrary } from './libraryDelta';
 import type {
   TrackMetadata,
   Album,
   Library,
+  LibraryMeta,
   WalkmanDevice,
   ViewMode,
   SortKey,
@@ -20,6 +22,13 @@ interface AppState {
   isScanning: boolean;
   errorMessage: string | null;
   setLibrary: (library: Library | null) => void;
+  /**
+   * Apply a removal delta from the main process instead of swapping in a whole
+   * rebuilt library (#81). No-op when no library is loaded.
+   */
+  removeLibraryTracks: (filePaths: string[]) => void;
+  /** Refresh the folder list / master folder / scan time without touching tracks (#81). */
+  patchLibraryMeta: (meta: Partial<LibraryMeta>) => void;
   setIsScanning: (scanning: boolean) => void;
   setErrorMessage: (msg: string | null) => void;
 
@@ -84,6 +93,15 @@ export const useStore = create<AppState>((set) => ({
   isScanning: false,
   errorMessage: null,
   setLibrary: (library) => set({ library }),
+  removeLibraryTracks: (filePaths) =>
+    set((state) => {
+      if (!state.library) return {};
+      const library = removeTracksFromLibrary(state.library, filePaths);
+      if (library === state.library) return {};
+      return { library };
+    }),
+  patchLibraryMeta: (meta) =>
+    set((state) => (state.library ? { library: { ...state.library, ...meta } } : {})),
   setIsScanning: (isScanning) => set({ isScanning }),
   setErrorMessage: (errorMessage) => set({ errorMessage }),
 

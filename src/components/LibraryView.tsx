@@ -215,9 +215,9 @@ export default function LibraryView() {
   const selectedCount = useStore((s) => s.selectedTracks.size);
   const nowPlayingPath = useStore((s) => s.nowPlaying?.filePath ?? null);
   const devices = useStore((s) => s.devices);
-  const { setLibrary, clearSelection, playAlbum, setNowPlaying, setTransferJob } = useStore(
+  const { removeLibraryTracks, clearSelection, playAlbum, setNowPlaying, setTransferJob } = useStore(
     useShallow((s) => ({
-      setLibrary: s.setLibrary,
+      removeLibraryTracks: s.removeLibraryTracks,
       clearSelection: s.clearSelection,
       playAlbum: s.playAlbum,
       setNowPlaying: s.setNowPlaying,
@@ -314,7 +314,7 @@ export default function LibraryView() {
       setIsDeleting(true);
       try {
         const result = await window.stune.deleteLibraryTracks(filePaths, fromDisk);
-        if (result.library) setLibrary(result.library);
+        removeLibraryTracks(result.removedFilePaths);
         clearSelection();
         if (result.errors.length > 0) {
           console.error('Delete errors:', result.errors);
@@ -325,7 +325,7 @@ export default function LibraryView() {
         setIsDeleting(false);
       }
     },
-    [setLibrary, clearSelection]
+    [removeLibraryTracks, clearSelection]
   );
 
   // Stable per-album handlers: they take the album/track as arguments so the

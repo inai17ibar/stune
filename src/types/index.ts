@@ -33,6 +33,18 @@ export interface Album {
   coverArt: string | null;
 }
 
+/**
+ * The non-track parts of the library. Handlers that answer a mutation with a
+ * delta send this instead of the whole library, so the renderer can still
+ * refresh the folder list / master folder / scan time (#81).
+ */
+export interface LibraryMeta {
+  rootPath: string;
+  libraryPaths: string[];
+  masterFolder: string;
+  lastScanned: string;
+}
+
 export interface Library {
   rootPath: string;
   libraryPaths?: string[];

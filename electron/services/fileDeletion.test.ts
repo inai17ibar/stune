@@ -51,7 +51,7 @@ describe('library deletion trust boundary', () => {
     await fs.mkdir(db.masterFolder);
     for (const base of [root, db.masterFolder]) {
       const file = path.join(base, 'song.flac'); await fs.writeFile(file, 'music'); register(file);
-      expect(await deleteLibraryTracks(db, [file, file], true)).toEqual({ deletedCount: 1, errors: [] });
+      expect(await deleteLibraryTracks(db, [file, file], true)).toEqual({ deletedCount: 1, errors: [], removedFilePaths: [file] });
       await expect(fs.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
       expect(db.tracks[file]).toBeUndefined();
     }
@@ -71,7 +71,7 @@ describe('library deletion trust boundary', () => {
       const file = path.join(album, 'song.mp3');
       await fs.writeFile(file, 'audio'); register(file);
       await fs.rm(removed === 'album' ? album : artist, { recursive: true });
-      expect(await deleteLibraryTracks(db, [file], true)).toEqual({ deletedCount: 1, errors: [] });
+      expect(await deleteLibraryTracks(db, [file], true)).toEqual({ deletedCount: 1, errors: [], removedFilePaths: [file] });
       expect(db.tracks[file]).toBeUndefined();
     }
   });

@@ -43,6 +43,56 @@ export interface LibraryDatabase {
   tracks: Record<string, TrackRecord>; // keyed by filePath
 }
 
+/**
+ * A track as sent to the renderer: identical to {@link TrackRecord} except that
+ * `coverArt` is a `stune-cover://` URL instead of an on-disk path.
+ */
+export type LibraryTrackView = TrackRecord;
+
+export interface LibraryAlbumView {
+  name: string;
+  artist: string;
+  year: number | undefined;
+  tracks: LibraryTrackView[];
+  coverArt: string | null;
+}
+
+/**
+ * The non-track parts of the library view. Handlers that answer with a delta
+ * send this instead of a whole library so the renderer can still refresh the
+ * folder list / master folder / scan time (#81).
+ */
+export interface LibraryMetaView {
+  rootPath: string;
+  libraryPaths: string[];
+  masterFolder: string;
+  lastScanned: string;
+}
+
+export interface LibraryView extends LibraryMetaView {
+  tracks: LibraryTrackView[];
+  albums: LibraryAlbumView[];
+  totalSize: number;
+}
+
+// ===== Track-set revision (#81) =====
+// Handlers that mutate the DB need to know whether anything actually changed,
+// so a no-op rescan doesn't answer with a full-library IPC payload. Every place
+// that adds, replaces or removes a record in `db.tracks` bumps this counter.
+// Kept in a WeakMap rather than on the DB so it is never written to disk.
+
+const trackRevisions = new WeakMap<LibraryDatabase, number>();
+
+/** Current track-set revision. Compare before/after a mutation to detect no-ops. */
+export function getTracksRevision(db: LibraryDatabase): number {
+  return trackRevisions.get(db) ?? 0;
+}
+
+/** Record that `db.tracks` changed. Must be called by every mutation site. */
+export function bumpTracksRevision(db: LibraryDatabase): void {
+  trackRevisions.set(db, (trackRevisions.get(db) ?? 0) + 1);
+}
+
 // ===== Helpers =====
 
 function getDbDir(): string {
@@ -519,9 +569,12 @@ export async function scanFolderIntoDb(
           // If metadata read returned defaults AND we have existing good data, keep existing
           const isMetaDefault = meta.artist === 'Unknown Artist' && meta.album === 'Unknown Album';
           if (isMetaDefault && existing && existing.artist !== 'Unknown Artist') {
-            // Keep existing metadata, just update file info
-            existing.lastModified = mtime;
-            existing.fileSize = meta.fileSize;
+            // Keep existing metadata, just update file info.
+            // Replaced rather than mutated in place: dbToLibrary's incremental
+            // cache detects changed records by identity (#81).
+            if (existing.lastModified === mtime && existing.fileSize === meta.fileSize) return;
+            db.tracks[filePath] = { ...existing, lastModified: mtime, fileSize: meta.fileSize };
+            bumpTracksRevision(db);
             return;
           }
 
@@ -535,6 +588,7 @@ export async function scanFolderIntoDb(
             tags: existing?.tags ?? [],
             comment: existing?.comment ?? '',
           };
+          bumpTracksRevision(db);
         } catch {
           // Skip files that can't be read
         }
@@ -555,12 +609,22 @@ export async function scanFolderIntoDb(
     if (filePath.startsWith(folderPath)) {
       if (!audioFileSet.has(filePath) && !isInUnreadableDir(filePath)) {
         delete db.tracks[filePath];
+        bumpTracksRevision(db);
       }
     }
   }
 
   db.lastScanned = new Date().toISOString();
   return db;
+}
+
+/**
+ * File paths of every track registered under `folderPath`.
+ * Shared by removeFolderFromDb and the `remove-library-folder` handler, so the
+ * delta the renderer is told about always matches what was actually removed (#81).
+ */
+export function tracksUnderFolder(db: LibraryDatabase, folderPath: string): string[] {
+  return Object.keys(db.tracks).filter((filePath) => filePath.startsWith(folderPath));
 }
 
 /**
@@ -571,10 +635,9 @@ export function removeFolderFromDb(
   folderPath: string
 ): LibraryDatabase {
   db.libraryPaths = db.libraryPaths.filter((p) => p !== folderPath);
-  for (const filePath of Object.keys(db.tracks)) {
-    if (filePath.startsWith(folderPath)) {
-      delete db.tracks[filePath];
-    }
+  for (const filePath of tracksUnderFolder(db, folderPath)) {
+    delete db.tracks[filePath];
+    bumpTracksRevision(db);
   }
   return db;
 }
@@ -589,9 +652,80 @@ export function updateTrackCustomMeta(
 ): LibraryDatabase {
   const track = db.tracks[filePath];
   if (track) {
-    Object.assign(track, updates);
+    // Replaced rather than mutated in place: dbToLibrary's incremental cache
+    // detects changed records by identity (#81).
+    db.tracks[filePath] = { ...track, ...updates };
+    bumpTracksRevision(db);
   }
   return db;
+}
+
+// ===== DB -> renderer view (#81) =====
+// `dbToLibrary` used to rebuild the whole view from scratch on every call:
+// copy all 100k records, re-bucket them into albums, re-sort every album.
+// That alone was ~560 ms at 100k tracks. Instead, the per-track view objects
+// and the album buckets are cached per DB and only the buckets touched by
+// changed/added/removed records are rebuilt. The result is structurally
+// identical to a from-scratch rebuild — same album order, same track order,
+// same `Various Artists` collapsing — just reused where nothing changed.
+
+interface CachedTrackView {
+  /** The record this view was built from; replaced records fail the identity check. */
+  source: TrackRecord;
+  /** `source.coverArt` at build time: the save path rewrites it in place. */
+  sourceCoverArt: string | null;
+  view: LibraryTrackView;
+  albumKey: string;
+  /** Mark-and-sweep marker, so deletions are found without a second key Set. */
+  token: number;
+}
+
+interface LibraryViewCache {
+  tracks: Map<string, CachedTrackView>;
+  albums: Map<string, LibraryAlbumView>;
+}
+
+const libraryViewCaches = new WeakMap<LibraryDatabase, LibraryViewCache>();
+let viewSweepToken = 0;
+
+function albumKeyOf(track: Pick<TrackRecord, 'albumArtist' | 'artist' | 'album'>): string {
+  return `${track.albumArtist || track.artist}\0${track.album}`;
+}
+
+function compareTrackOrder(a: LibraryTrackView, b: LibraryTrackView): number {
+  const discA = a.discNumber || 1;
+  const discB = b.discNumber || 1;
+  if (discA !== discB) return discA - discB;
+  return (a.trackNumber || 0) - (b.trackNumber || 0);
+}
+
+function buildAlbumView(albumTracks: LibraryTrackView[]): LibraryAlbumView {
+  albumTracks.sort(compareTrackOrder);
+  const first = albumTracks[0];
+  // Use albumArtist if consistent, otherwise "Various Artists"
+  const artists = new Set(albumTracks.map((t) => t.albumArtist));
+  return {
+    name: first.album,
+    artist: artists.size === 1 ? first.albumArtist : 'Various Artists',
+    year: first.year,
+    tracks: albumTracks,
+    coverArt: albumTracks.find((t) => t.coverArt)?.coverArt || null,
+  };
+}
+
+/** The library view's non-track fields. Cheap: no per-track work. */
+export function dbToLibraryMeta(db: LibraryDatabase): LibraryMetaView {
+  return {
+    rootPath: db.libraryPaths.join('; '),
+    libraryPaths: db.libraryPaths,
+    masterFolder: db.masterFolder,
+    lastScanned: db.lastScanned,
+  };
+}
+
+/** Drop the cached view of a DB. Only needed by tests that assert cache behaviour. */
+export function clearLibraryViewCache(db: LibraryDatabase): void {
+  libraryViewCaches.delete(db);
 }
 
 /**
@@ -599,52 +733,85 @@ export function updateTrackCustomMeta(
  * Converts cover art file paths to `stune-cover://` URLs for display without
  * reading the image files (the stune-cover protocol handler serves them on
  * demand). Data URIs pass through unchanged.
+ *
+ * Note: callers that only changed a handful of tracks should send the renderer
+ * a delta instead of this whole thing — the IPC structured clone of a 100k-track
+ * library costs ~1.1 s on its own, which no amount of caching here can avoid (#81).
  */
-export function dbToLibrary(db: LibraryDatabase) {
-  const tracks = Object.values(db.tracks).map((t) => ({
-    ...t,
-    coverArt: coverArtToUrl(t.coverArt),
-  }));
-
-  // Group into albums by albumArtist + album name
-  const albumMap = new Map<string, any[]>();
-  for (const track of tracks) {
-    const key = `${track.albumArtist || track.artist}\0${track.album}`;
-    if (!albumMap.has(key)) {
-      albumMap.set(key, []);
-    }
-    albumMap.get(key)!.push(track);
+export function dbToLibrary(db: LibraryDatabase): LibraryView {
+  let cache = libraryViewCaches.get(db);
+  if (!cache) {
+    cache = { tracks: new Map(), albums: new Map() };
+    libraryViewCaches.set(db, cache);
   }
 
-  const albums = Array.from(albumMap.entries()).map(([_key, albumTracks]) => {
-    albumTracks.sort((a: any, b: any) => {
-      const discA = a.discNumber || 1;
-      const discB = b.discNumber || 1;
-      if (discA !== discB) return discA - discB;
-      return (a.trackNumber || 0) - (b.trackNumber || 0);
-    });
-    const first = albumTracks[0];
-    // Use albumArtist if consistent, otherwise "Various Artists"
-    const artists = new Set(albumTracks.map((t: any) => t.albumArtist));
-    const albumArtist = artists.size === 1 ? first.albumArtist : 'Various Artists';
-    return {
-      name: first.album,
-      artist: albumArtist,
-      year: first.year,
-      tracks: albumTracks,
-      coverArt: albumTracks.find((t: any) => t.coverArt)?.coverArt || null,
-    };
-  });
+  const filePaths = Object.keys(db.tracks);
+  const token = ++viewSweepToken;
+  const dirtyAlbumKeys = new Set<string>();
+  const albumOrder: string[] = [];
+  const seenAlbumKeys = new Set<string>();
+  const tracks: LibraryTrackView[] = new Array(filePaths.length);
+  let totalSize = 0;
 
-  const totalSize = tracks.reduce((sum, t) => sum + t.fileSize, 0);
+  for (let i = 0; i < filePaths.length; i++) {
+    const filePath = filePaths[i];
+    const record = db.tracks[filePath];
+    let entry = cache.tracks.get(filePath);
+    if (!entry || entry.source !== record || entry.sourceCoverArt !== record.coverArt) {
+      if (entry) {
+        // The record may have moved to a different album; both buckets change.
+        dirtyAlbumKeys.add(entry.albumKey);
+      }
+      const albumKey = albumKeyOf(record);
+      entry = {
+        source: record,
+        sourceCoverArt: record.coverArt,
+        view: { ...record, coverArt: coverArtToUrl(record.coverArt) },
+        albumKey,
+        token,
+      };
+      cache.tracks.set(filePath, entry);
+      dirtyAlbumKeys.add(albumKey);
+    } else {
+      entry.token = token;
+    }
+    tracks[i] = entry.view;
+    totalSize += record.fileSize;
+    if (!seenAlbumKeys.has(entry.albumKey)) {
+      seenAlbumKeys.add(entry.albumKey);
+      albumOrder.push(entry.albumKey);
+    }
+  }
 
-  return {
-    rootPath: db.libraryPaths.join('; '),
-    libraryPaths: db.libraryPaths,
-    masterFolder: db.masterFolder,
-    tracks,
-    albums,
-    totalSize,
-    lastScanned: db.lastScanned,
-  };
+  // Sweep: cached views whose record is no longer in the DB.
+  if (cache.tracks.size !== filePaths.length) {
+    for (const [filePath, entry] of cache.tracks) {
+      if (entry.token !== token) {
+        dirtyAlbumKeys.add(entry.albumKey);
+        cache.tracks.delete(filePath);
+      }
+    }
+  }
+
+  if (dirtyAlbumKeys.size > 0) {
+    // Re-bucket only the affected albums. Members are collected in DB key order
+    // so a from-scratch rebuild and an incremental one sort identically.
+    const members = new Map<string, LibraryTrackView[]>();
+    for (const key of dirtyAlbumKeys) members.set(key, []);
+    for (const filePath of filePaths) {
+      const entry = cache.tracks.get(filePath)!;
+      members.get(entry.albumKey)?.push(entry.view);
+    }
+    for (const [key, albumTracks] of members) {
+      if (albumTracks.length === 0) {
+        cache.albums.delete(key);
+      } else {
+        cache.albums.set(key, buildAlbumView(albumTracks));
+      }
+    }
+  }
+
+  const albums = albumOrder.map((key) => cache.albums.get(key)!);
+
+  return { ...dbToLibraryMeta(db), tracks, albums, totalSize };
 }
