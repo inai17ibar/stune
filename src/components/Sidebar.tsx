@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useStore } from '../stores/useStore';
+import { canRescanLibrary, getLibraryPaths, hasLibraryTracks } from '../lib/libraryState';
 
 export default function Sidebar() {
   const [mtpCliAvailable, setMtpCliAvailable] = useState<boolean | null>(null);
@@ -196,7 +197,7 @@ export default function Sidebar() {
     }
   }, [setIsScanning, setLibrary, setViewMode]);
 
-  const libraryPaths = library?.libraryPaths || [];
+  const libraryPaths = getLibraryPaths(library);
 
   useEffect(() => {
     if (!window.stune) return;
@@ -213,7 +214,7 @@ export default function Sidebar() {
         <div className="nav-section">
           <h3 className="nav-section-title">LIBRARY</h3>
 
-          {library && library.tracks.length > 0 && (
+          {library && hasLibraryTracks(library) && (
             <>
               <button
                 className={`nav-item ${viewMode === 'library' ? 'active' : ''}`}
@@ -305,7 +306,8 @@ export default function Sidebar() {
             </div>
           )}
 
-          {library && library.tracks.length > 0 && (
+          {/* 曲が0件でも登録フォルダがあれば再スキャンできる (#27) */}
+          {canRescanLibrary(library) && (
             <button className="nav-item subtle" onClick={handleRescan}>
               <span className="nav-icon">&#8635;</span>
               Rescan

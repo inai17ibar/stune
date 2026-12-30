@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../stores/useStore';
 import type { TrackMetadata, Album } from '../types';
+import { getEmptyLibraryReason } from '../lib/libraryState';
 
 const SEARCH_DEBOUNCE_MS = 200;
 
@@ -380,9 +381,21 @@ export default function LibraryView() {
   }
 
   if (albumGroups.length === 0) {
+    // 曲が0件でも登録フォルダは残っているので、サイドバーの Rescan へ誘導する (#27)
+    const emptyReason = debouncedQuery ? null : getEmptyLibraryReason(library);
     return (
       <div className="empty-state center">
         <p>{debouncedQuery ? '該当するトラックがありません' : 'トラックがありません'}</p>
+        {emptyReason === 'no-tracks' && (
+          <p>
+            登録フォルダに音楽ファイルが見つかりませんでした。
+            <br />
+            フォルダの中身を確認して、サイドバーの Rescan を実行してください。
+          </p>
+        )}
+        {emptyReason === 'no-folders' && (
+          <p>サイドバーから音楽フォルダを追加してください</p>
+        )}
       </div>
     );
   }
