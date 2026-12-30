@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -222,6 +223,15 @@ func handleDelete(req map[string]json.RawMessage) {
 			continue
 		}
 		objectId := fc[0].FileInfo.ObjectId
+		// A folder target (the trash button on an MTP browser folder card) must
+		// be emptied first: devices are not required to delete a non-empty
+		// association recursively, and some silently do nothing.
+		if fc[0].FileInfo.IsDir {
+			n, errs := deleteFolderTree(dev, storageIdU32, p, objectId)
+			deletedCount += n
+			errors = append(errors, errs...)
+			continue
+		}
 		if err := dev.DeleteObject(objectId); err != nil {
 			errors = append(errors, fmt.Sprintf("%s: delete failed (objectId=%d): %v", p, objectId, err))
 			continue
@@ -234,6 +244,58 @@ func handleDelete(req map[string]json.RawMessage) {
 		return
 	}
 	out(map[string]interface{}{"ok": true, "deletedCount": deletedCount, "errors": errors})
+}
+
+// deleteFolderTree deletes every object under [fullPath] and then the folder
+// itself. Children are removed deepest-first so each directory is already
+// empty when its own turn comes. Returns the number of deleted objects and any
+// per-object errors; the folder itself is kept when a child survived, so the
+// user sees what is left instead of an orphaned tree.
+func deleteFolderTree(dev *mtp.Device, storageId uint32, fullPath string, objectId uint32) (int, []string) {
+	type treeObject struct {
+		objectId uint32
+		fullPath string
+	}
+	var objects []treeObject
+	// Walk reports the children of [fullPath], not the folder itself.
+	_, _, _, err := mtpx.Walk(dev, storageId, fullPath, true, false, false,
+		func(oid uint32, fi *mtpx.FileInfo, err error) error {
+			if err != nil {
+				return err
+			}
+			if fi == nil {
+				return nil
+			}
+			objects = append(objects, treeObject{objectId: oid, fullPath: fi.FullPath})
+			return nil
+		})
+	if err != nil {
+		return 0, []string{fmt.Sprintf("%s: listing failed: %v", fullPath, err)}
+	}
+
+	sort.SliceStable(objects, func(i, j int) bool {
+		return strings.Count(objects[i].fullPath, "/") > strings.Count(objects[j].fullPath, "/")
+	})
+
+	deleted := 0
+	var errors []string
+	for _, o := range objects {
+		if o.objectId == objectId {
+			continue
+		}
+		if err := dev.DeleteObject(o.objectId); err != nil {
+			errors = append(errors, fmt.Sprintf("%s: delete failed (objectId=%d): %v", o.fullPath, o.objectId, err))
+			continue
+		}
+		deleted++
+	}
+	if len(errors) > 0 {
+		return deleted, errors
+	}
+	if err := dev.DeleteObject(objectId); err != nil {
+		return deleted, []string{fmt.Sprintf("%s: delete failed (objectId=%d): %v", fullPath, objectId, err)}
+	}
+	return deleted + 1, nil
 }
 
 func handleDownload(req map[string]json.RawMessage) {
