@@ -77,7 +77,10 @@ interface AppState {
 export const useStore = create<AppState>((set) => ({
   // View
   viewMode: 'library',
-  setViewMode: (mode) => set({ viewMode: mode, selectedAlbum: null }),
+  // 選択はビューごとのスコープ。デバイス画面で選んだ曲がライブラリ画面に残ると、
+  // 「選択中の N 曲を転送」がデバイス上のパスをそのまま転送してしまう (#76)。
+  setViewMode: (mode) =>
+    set({ viewMode: mode, selectedAlbum: null, selectedTracks: new Set() }),
 
   // Library
   library: null,
@@ -92,13 +95,15 @@ export const useStore = create<AppState>((set) => ({
   activeDevice: null,
   setDevices: (devices) => set({ devices }),
   setActiveDevice: (activeDevice) =>
-    set({ activeDevice, viewMode: 'device' }),
+    // ライブラリ画面の選択をデバイス画面に持ち込まない (#76)
+    set({ activeDevice, viewMode: 'device', selectedTracks: new Set<string>() }),
   removeDevice: (mountPath) =>
     set((state) => {
       const devices = state.devices.filter((d) => d.mountPath !== mountPath);
       if (state.activeDevice?.mountPath !== mountPath) return { devices };
-      // 取り出したデバイスを表示中なら、ライブラリ表示に戻す
-      return { devices, activeDevice: null, viewMode: 'library' };
+      // 取り出したデバイスを表示中なら、ライブラリ表示に戻す。
+      // デバイス上のパスの選択はもう無効なので捨てる (#76)
+      return { devices, activeDevice: null, viewMode: 'library', selectedTracks: new Set<string>() };
     }),
   connectionToast: null,
   setConnectionToast: (connectionToast) => set({ connectionToast }),
