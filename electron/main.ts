@@ -1,7 +1,6 @@
 import { app, BrowserWindow, ipcMain, dialog, shell, protocol, net } from 'electron';
 import * as path from 'path';
 import * as fs from 'fs';
-import * as os from 'os';
 import { scanDevice } from './services/library';
 import { getConnectedWalkman, watchDevices, refreshDevices } from './services/device';
 import { ejectDevice } from './services/eject';
@@ -11,6 +10,7 @@ import { scanMtpDevice, isMtpPath, mtpUpload, openMtpSession, isMtpCliAvailable,
 import { assertPathInside, isDevicePathInside } from './services/pathGuard';
 import { deleteLibraryTracks, validateAudioDeletion, validateMtpDeletion, isWithin } from './services/fileDeletion';
 import { secureWebContents, isAppDocument } from './services/windowSecurity';
+import { preparePlaybackCacheDir, clearPlaybackCache, removePlaybackCacheSync } from './services/playbackCache';
 import { pathToFileURL } from 'url';
 import { importFilesIntoDb } from './services/importFiles';
 import {
@@ -97,6 +97,11 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => {
   app.quit();
+});
+
+// 試聴用の一時ファイルをアプリ終了時に残さない (#24)
+app.on('will-quit', () => {
+  removePlaybackCacheSync();
 });
 
 app.on('activate', () => {
@@ -541,11 +546,17 @@ handleTrusted('mtp-browse', async (_event, args: { storageId: string; path: stri
   return await mtpBrowse(args.storageId, args.path);
 });
 
-// Download file from MTP device to temp directory for playback
+// Download file from MTP device to temp directory for playback.
+// 前回の試聴ファイルはここで削除する (#24)
 handleTrusted('mtp-download-file', async (_event, args: { storageId: string; remotePath: string }) => {
-  const tempDir = path.join(os.tmpdir(), 'stune-playback');
-  if (!fs.existsSync(tempDir)) fs.mkdirSync(tempDir, { recursive: true });
+  const tempDir = await preparePlaybackCacheDir();
   return await mtpDownloadFile(args.storageId, args.remotePath, tempDir);
+});
+
+// Delete temp files downloaded for MTP playback (called when playback stops)
+handleTrusted('mtp-clear-playback-cache', async () => {
+  const cleared = await clearPlaybackCache();
+  return { cleared };
 });
 
 // Get MTP device info with all storages

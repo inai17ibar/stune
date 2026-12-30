@@ -42,6 +42,7 @@ contextBridge.exposeInMainWorld('stune', {
   mtpDownloadFile: (storageId: string, remotePath: string) =>
     ipcRenderer.invoke('mtp-download-file', { storageId, remotePath }),
   mtpGetDevices: () => ipcRenderer.invoke('mtp-get-devices'),
+  mtpClearPlaybackCache: () => ipcRenderer.invoke('mtp-clear-playback-cache'),
 
   // Import
   importToLibrary: () => ipcRenderer.invoke('import-to-library'),

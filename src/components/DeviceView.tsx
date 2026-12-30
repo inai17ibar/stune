@@ -210,6 +210,13 @@ export default function DeviceView() {
     }
   }, [activeStorageId, currentPath, browse, isUsb]);
 
+  // 画面を離れるときにも試聴用の一時ファイルを掃除する (#24)
+  useEffect(() => {
+    return () => {
+      window.stune?.mtpClearPlaybackCache().catch(() => { /* ignore */ });
+    };
+  }, []);
+
   // Clear selection when device changes
   useEffect(() => {
     clearSelection();
@@ -293,6 +300,10 @@ export default function DeviceView() {
     setAudioSrc(null);
     setPlayingFile(null);
     setAudioName('');
+    // 試聴用にダウンロードした一時ファイルを残さない (#24)
+    window.stune?.mtpClearPlaybackCache().catch((err) => {
+      console.error('Failed to clear playback cache:', err);
+    });
   };
 
   const handleMtpPlay = async (file: MtpFileEntry) => {
@@ -955,9 +966,7 @@ export default function DeviceView() {
               ) {
                 handleMtpPlay(audioFiles[currentIndex + 1]);
               } else {
-                setPlayingFile(null);
-                setAudioSrc(null);
-                setAudioName('');
+                stopMtpPlayback();
               }
             }}
           />
