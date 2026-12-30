@@ -68,16 +68,59 @@ export async function deleteLibraryTracks(db: LibraryDatabase, files: unknown, f
   return { deletedCount, errors };
 }
 
-/** MTP paths use POSIX separators regardless of the host platform. */
-export function validateMtpDeletion(mount: string, file: string): string {
-  let relative = file;
-  if (file.startsWith('mtp://')) {
-    if (!file.startsWith(mount + '/')) throw new Error('Track belongs to another MTP storage');
-    relative = file.slice(mount.length);
+/**
+ * Boundary shared by every MTP deletion target (song or folder): the path must
+ * belong to the selected storage, sit *below* the music folder (so the music
+ * root itself can never be the target), and be a plain normalized POSIX path
+ * with no `..` segment and no backslash.
+ * MTP paths use POSIX separators regardless of the host platform.
+ */
+function toMtpMusicPath(mount: string, target: string): string {
+  let relative = target;
+  if (target.startsWith('mtp://')) {
+    if (!target.startsWith(mount + '/')) throw new Error('Track belongs to another MTP storage');
+    relative = target.slice(mount.length);
   }
   if (!relative.startsWith('/MUSIC/') && !relative.startsWith('/Music/')) throw new Error('Track is outside MTP music folder');
-  if (relative.includes('\\') || path.posix.normalize(relative) !== relative || !isSupportedAudioFile(relative)) {
-    throw new Error('Invalid MTP audio path');
-  }
+  if (relative.includes('\\') || path.posix.normalize(relative) !== relative) throw new Error('Invalid MTP path');
   return relative;
+}
+
+/** A single song on an MTP device: must additionally be a supported audio file. */
+export function validateMtpDeletion(mount: string, file: string): string {
+  let relative: string;
+  try {
+    relative = toMtpMusicPath(mount, file);
+  } catch (error: any) {
+    // Keep the historical message for the generic path checks.
+    throw error.message === 'Invalid MTP path' ? new Error('Invalid MTP audio path') : error;
+  }
+  if (!isSupportedAudioFile(relative)) throw new Error('Invalid MTP audio path');
+  return relative;
+}
+
+/**
+ * A folder on an MTP device (the 🗑 button on an MTP browser folder card).
+ * Directories carry no audio extension, so they need their own validation
+ * path — the song checker must keep requiring one. The music-folder,
+ * traversal and separator guards are identical.
+ */
+export function validateMtpFolderDeletion(mount: string, dir: string): string {
+  const relative = toMtpMusicPath(mount, dir);
+  // A trailing slash would make the target ambiguous, and `/MUSIC/` would
+  // otherwise slip past the "below the music folder" check above.
+  if (relative.endsWith('/')) throw new Error('Invalid MTP folder path');
+  if (isSupportedAudioFile(relative)) throw new Error('Invalid MTP folder path');
+  return relative;
+}
+
+/**
+ * Validate one deletion target chosen in the MTP browser. Audio files go
+ * through the song checker, everything else through the folder checker; both
+ * stay inside the device music folder.
+ */
+export function validateMtpDeletionTarget(mount: string, target: string): string {
+  return isSupportedAudioFile(target)
+    ? validateMtpDeletion(mount, target)
+    : validateMtpFolderDeletion(mount, target);
 }

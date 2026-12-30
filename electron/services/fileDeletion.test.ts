@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import { deleteLibraryTracks, validateMtpDeletion } from './fileDeletion';
+import { deleteLibraryTracks, validateMtpDeletion, validateMtpFolderDeletion, validateMtpDeletionTarget } from './fileDeletion';
 import type { LibraryDatabase, TrackRecord } from './libraryDb';
 
 let dir: string;
@@ -98,6 +98,38 @@ describe('MTP deletion paths', () => {
     expect(validateMtpDeletion('mtp://0', '/Music/song.flac')).toBe('/Music/song.flac');
     for (const file of ['mtp://1/MUSIC/song.mp3', '/MUSIC/../secret.mp3', '/Documents/song.mp3', '/MUSIC/notes.txt']) {
       expect(() => validateMtpDeletion('mtp://0', file)).toThrow();
+    }
+  });
+});
+
+describe('MTP folder deletion paths', () => {
+  it('accepts a folder below the music folder of the selected storage', () => {
+    expect(validateMtpFolderDeletion('mtp://0', '/MUSIC/Artist/Album')).toBe('/MUSIC/Artist/Album');
+    expect(validateMtpFolderDeletion('mtp://0', 'mtp://0/MUSIC/Artist')).toBe('/MUSIC/Artist');
+    expect(validateMtpFolderDeletion('mtp://0', '/Music/Artist/Album')).toBe('/Music/Artist/Album');
+  });
+  it('keeps the music-folder, traversal and separator guards', () => {
+    for (const dir of [
+      'mtp://1/MUSIC/Artist',      // another storage
+      '/MUSIC/../secret',          // traversal
+      '/MUSIC/Artist/../../secret',
+      '/Documents/Artist',         // outside the music folder
+      '/MUSIC',                    // the music root itself
+      '/MUSIC/',
+      '/MUSIC/Artist/',            // ambiguous trailing slash
+      '/MUSIC\\Artist',            // backslash separator
+      '/MUSIC/Artist\\Album',
+      '/MUSIC/./Artist',           // unnormalized
+      '/MUSIC/Artist/song.mp3',    // a song must use the audio path
+    ]) {
+      expect(() => validateMtpFolderDeletion('mtp://0', dir)).toThrow();
+    }
+  });
+  it('routes songs and folders to their own validation path', () => {
+    expect(validateMtpDeletionTarget('mtp://0', '/MUSIC/Artist/song.mp3')).toBe('/MUSIC/Artist/song.mp3');
+    expect(validateMtpDeletionTarget('mtp://0', '/MUSIC/Artist/Album')).toBe('/MUSIC/Artist/Album');
+    for (const target of ['/MUSIC', '/MUSIC/../secret', 'mtp://1/MUSIC/Artist', '/Documents/Artist/song.mp3']) {
+      expect(() => validateMtpDeletionTarget('mtp://0', target)).toThrow();
     }
   });
 });

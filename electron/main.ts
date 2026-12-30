@@ -9,7 +9,7 @@ import { copyTracks } from './services/transfer';
 import { sanitizePathSegment, buildTransferFileName, computeSyncPlan } from './services/syncDiff';
 import { scanMtpDevice, isMtpPath, mtpUpload, openMtpSession, isMtpCliAvailable, mtpBrowse, mtpDownloadFile, getMtpDevices, mtpDeleteFiles } from './services/mtp';
 import { assertPathInside, isDevicePathInside } from './services/pathGuard';
-import { deleteLibraryTracks, validateAudioDeletion, validateMtpDeletion, isWithin } from './services/fileDeletion';
+import { deleteLibraryTracks, validateAudioDeletion, validateMtpDeletionTarget, isWithin } from './services/fileDeletion';
 import { secureWebContents, isAppDocument } from './services/windowSecurity';
 import { pathToFileURL } from 'url';
 import { importFilesIntoDb } from './services/importFiles';
@@ -354,14 +354,26 @@ handleTrusted(
     // MTP device
     if (isMtpPath(args.mountPath)) {
       const storageId = args.mountPath.replace('mtp://', '').split('/')[0];
-      const mtpPaths = args.filePaths.map((file) => validateMtpDeletion(args.mountPath, file));
+      // Targets may be songs or whole folders (the 🗑 on an MTP browser folder
+      // card). Validate each on its own so one rejected path cannot cancel the
+      // deletion of every other path the user confirmed.
+      const mtpPaths: string[] = [];
+      const mtpErrors: string[] = [];
+      for (const file of args.filePaths) {
+        try {
+          mtpPaths.push(validateMtpDeletionTarget(args.mountPath, file));
+        } catch (error: any) {
+          mtpErrors.push(`${file}: ${error.message}`);
+        }
+      }
       const result = await mtpDeleteFiles(storageId, mtpPaths);
+      if (result.error) mtpErrors.push(result.error);
       let device: any = null;
       try { device = await scanMtpDevice(args.mountPath); } catch { /* ignore */ }
       return {
-        success: result.success,
+        success: result.success && mtpErrors.length === 0,
         deletedCount: result.deletedCount,
-        errors: result.error ? [result.error] : [],
+        errors: mtpErrors,
         device,
       };
     }
