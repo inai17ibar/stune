@@ -427,13 +427,16 @@ handleTrusted(
 
 // ===== Library DB Handlers =====
 
-// Load the persistent library database
+// Load the persistent library database.
+// 曲が0件でも必ずライブラリを返す。null を返すと renderer 側で library が未設定のままになり、
+// DB に残っている登録フォルダ・マスターフォルダ・Rescan が UI から消えてしまう (#27)。
+// 空ライブラリの案内は renderer の空状態表示が担当する。
 handleTrusted('load-library-db', async () => {
   libraryDb = await loadLibraryDb();
+  const library = dbToLibrary(libraryDb);
   const loadError = getLibraryDbLoadError();
-  if (loadError) return { ...dbToLibrary(libraryDb), dbLoadError: loadError };
-  if (Object.keys(libraryDb.tracks).length > 0) return dbToLibrary(libraryDb);
-  return null;
+  if (loadError) return { ...library, dbLoadError: loadError };
+  return library;
 });
 
 // Add a folder to the library and scan it
