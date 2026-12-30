@@ -473,6 +473,25 @@ async function walkDirectory(
 }
 
 /**
+ * Folder membership test that respects path boundaries (#10).
+ *
+ * A bare `filePath.startsWith(folderPath)` also matched name-prefixed
+ * siblings: with both `~/Music/A` and `~/Music/Alpha` in the library,
+ * rescanning `~/Music/A` saw every `~/Music/Alpha/...` track as belonging to
+ * A while the walk never listed it, so the cleanup pass deleted it along with
+ * its rating / playCount / tags. `removeFolderFromDb('~/Music/A')` wiped
+ * Alpha the same way. Compare against `folderPath + path.sep`, allowing the
+ * exact match.
+ */
+function isInFolder(filePath: string, folderPath: string): boolean {
+  if (filePath === folderPath) return true;
+  // A folder path that already ends in a separator (or the root "/") must not
+  // grow a doubled separator here, or nothing would ever match it.
+  const prefix = folderPath.endsWith(path.sep) ? folderPath : folderPath + path.sep;
+  return filePath.startsWith(prefix);
+}
+
+/**
  * Scan a folder and merge results into the library database.
  * Only reads metadata for new or modified files; preserves custom metadata for unchanged files.
  */
@@ -550,9 +569,9 @@ export async function scanFolderIntoDb(
   // they still exist (#41).
   const audioFileSet = new Set(audioFiles);
   const isInUnreadableDir = (filePath: string) =>
-    unreadableDirs.some((d) => filePath === d || filePath.startsWith(d + path.sep));
+    unreadableDirs.some((d) => isInFolder(filePath, d));
   for (const filePath of Object.keys(db.tracks)) {
-    if (filePath.startsWith(folderPath)) {
+    if (isInFolder(filePath, folderPath)) {
       if (!audioFileSet.has(filePath) && !isInUnreadableDir(filePath)) {
         delete db.tracks[filePath];
       }
@@ -572,7 +591,7 @@ export function removeFolderFromDb(
 ): LibraryDatabase {
   db.libraryPaths = db.libraryPaths.filter((p) => p !== folderPath);
   for (const filePath of Object.keys(db.tracks)) {
-    if (filePath.startsWith(folderPath)) {
+    if (isInFolder(filePath, folderPath)) {
       delete db.tracks[filePath];
     }
   }
