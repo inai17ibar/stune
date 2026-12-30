@@ -3,6 +3,13 @@ import { useStore } from '../stores/useStore';
 import DiskUsageBar from './DiskUsageBar';
 import SyncDialog from './SyncDialog';
 import type { Album } from '../types';
+import {
+  groupByArtist,
+  filterArtistGroups,
+  visibleTrackPaths,
+  isAllVisibleSelected,
+  nextSelectAllState,
+} from '../utils/deviceSelection';
 
 // ---------------------------------------------------------------------------
 // MTP types
@@ -65,32 +72,6 @@ function isMtpDevice(mountPath: string): boolean {
   return mountPath.startsWith('mtp://');
 }
 
-// ---------------------------------------------------------------------------
-// Group tracks by Artist > Album for the USB tree view
-// ---------------------------------------------------------------------------
-
-interface ArtistGroup {
-  artist: string;
-  albums: Album[];
-  trackCount: number;
-}
-
-function groupByArtist(albums: Album[]): ArtistGroup[] {
-  const map = new Map<string, Album[]>();
-  for (const album of albums) {
-    const key = album.artist || 'Unknown Artist';
-    if (!map.has(key)) map.set(key, []);
-    map.get(key)!.push(album);
-  }
-  return Array.from(map.entries())
-    .map(([artist, artistAlbums]) => ({
-      artist,
-      albums: artistAlbums.sort((a, b) => (a.year ?? 0) - (b.year ?? 0) || a.name.localeCompare(b.name)),
-      trackCount: artistAlbums.reduce((sum, al) => sum + al.tracks.length, 0),
-    }))
-    .sort((a, b) => a.artist.localeCompare(b.artist));
-}
-
 // ===========================================================================
 // Component
 // ===========================================================================
@@ -140,32 +121,19 @@ export default function DeviceView() {
     return activeDevice.tracks;
   }, [activeDevice, isUsb]);
 
-  const filteredArtistGroups = useMemo(() => {
-    if (!searchFilter) return artistGroups;
-    const q = searchFilter.toLowerCase();
-    return artistGroups
-      .map((ag) => {
-        const matchedAlbums = ag.albums
-          .map((album) => {
-            const tracks = album.tracks.filter(
-              (t) =>
-                t.title.toLowerCase().includes(q) ||
-                t.artist.toLowerCase().includes(q) ||
-                t.album.toLowerCase().includes(q)
-            );
-            if (tracks.length === 0) return null;
-            return { ...album, tracks };
-          })
-          .filter(Boolean) as Album[];
-        if (matchedAlbums.length === 0) return null;
-        return {
-          ...ag,
-          albums: matchedAlbums,
-          trackCount: matchedAlbums.reduce((s, a) => s + a.tracks.length, 0),
-        };
-      })
-      .filter(Boolean) as ArtistGroup[];
-  }, [artistGroups, searchFilter]);
+  const filteredArtistGroups = useMemo(
+    () => filterArtistGroups(artistGroups, searchFilter),
+    [artistGroups, searchFilter]
+  );
+
+  // Tracks actually rendered under the current search filter. "Select all" and
+  // the destructive delete action must never reach beyond this set (issue #11).
+  const visiblePaths = useMemo(
+    () => visibleTrackPaths(filteredArtistGroups),
+    [filteredArtistGroups]
+  );
+
+  const allVisibleSelected = isAllVisibleSelected(visiblePaths, selectedTracks);
 
   const selectedCount = selectedTracks.size;
 
@@ -361,10 +329,11 @@ export default function DeviceView() {
   };
 
   const handleSelectAll = () => {
-    if (selectedCount === allUsbTracks.length) {
+    const next = nextSelectAllState(visiblePaths, selectedTracks);
+    if (next.length === 0) {
       clearSelection();
     } else {
-      selectAllTracks(allUsbTracks.map((t) => t.filePath));
+      selectAllTracks(next);
     }
   };
 
@@ -466,9 +435,7 @@ export default function DeviceView() {
               className="btn btn-small"
               onClick={handleSelectAll}
             >
-              {selectedCount === allUsbTracks.length && allUsbTracks.length > 0
-                ? '選択解除'
-                : 'すべて選択'}
+              {allVisibleSelected ? '選択解除' : 'すべて選択'}
             </button>
           </div>
         </div>
