@@ -1,8 +1,35 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
+import { Readable } from 'stream';
+
+// Lets a test swap in a failing read stream for one specific source path, so we
+// can simulate a USB disconnect / read error in the middle of a transfer.
+// (vi.spyOn cannot patch an ESM namespace export, hence the module factory.)
+const hooks = vi.hoisted(() => ({
+  failingReadStream: null as null | ((p: string) => Readable | null),
+}));
+
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs')>();
+  const createReadStream = (...args: Parameters<typeof actual.createReadStream>) => {
+    const override = hooks.failingReadStream?.(String(args[0]));
+    return override ?? actual.createReadStream(...args);
+  };
+  return { ...actual, default: { ...actual, createReadStream }, createReadStream };
+});
 
 import { copyTracks } from '../transfer';
+
+/** A readable that emits `chunk` (if any) and then fails. */
+function brokenReadable(chunk: string | null, message: string): Readable {
+  const stream = new Readable({ read() { /* pushed manually below */ } });
+  setTimeout(() => {
+    if (chunk !== null) stream.push(chunk);
+    stream.destroy(new Error(message));
+  }, 0);
+  return stream;
+}
 
 const testDir = '/tmp/stunes-transfer-test';
 const srcDir = path.join(testDir, 'src');
@@ -14,6 +41,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  hooks.failingReadStream = null;
+  vi.restoreAllMocks();
   try {
     await fs.promises.rm(testDir, { recursive: true, force: true });
   } catch { /* ignore */ }
@@ -122,6 +151,54 @@ describe('copyTracks', () => {
     const destFile = path.join(destDir, 'good.mp3');
     const exists = await fs.promises.access(destFile).then(() => true).catch(() => false);
     expect(exists).toBe(true);
+  });
+
+  it('does not leave a destination file behind when the source cannot be read', async () => {
+    const progress = vi.fn();
+
+    const result = await copyTracks(['/nonexistent/file.mp3'], destDir, progress);
+
+    expect(result.success).toBe(false);
+    // The write stream creates the destination before the read error surfaces;
+    // it must not survive the failure.
+    const leftovers = await fs.promises.readdir(destDir);
+    expect(leftovers).toEqual([]);
+  });
+
+  it('removes the partially written file when reading fails mid-transfer', async () => {
+    const src = await createTestFile(srcDir, 'broken.flac', 'abcdefghij');
+    // Some bytes land on the device, then the read fails.
+    hooks.failingReadStream = (p) =>
+      p === src ? brokenReadable('abcde', 'EIO: i/o error, read') : null;
+
+    const progress = vi.fn();
+    const result = await copyTracks([src], destDir, progress);
+
+    expect(result.success).toBe(false);
+    expect(result.copiedCount).toBe(0);
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]).toContain('broken.flac');
+
+    const destFile = path.join(destDir, 'broken.flac');
+    const exists = await fs.promises.access(destFile).then(() => true).catch(() => false);
+    expect(exists).toBe(false);
+    expect(await fs.promises.readdir(destDir)).toEqual([]);
+  });
+
+  it('keeps a pre-existing destination file intact when a later copy fails', async () => {
+    const good = await createTestFile(srcDir, 'good.mp3', 'good-data');
+    const bad = await createTestFile(srcDir, 'bad.mp3', 'bad-data');
+    hooks.failingReadStream = (p) =>
+      p === bad ? brokenReadable(null, 'ENODEV: no such device') : null;
+
+    const progress = vi.fn();
+    const result = await copyTracks([good, bad], destDir, progress);
+
+    expect(result.copiedCount).toBe(1);
+    expect(result.errors).toHaveLength(1);
+    // Only the successful copy remains on the device.
+    expect((await fs.promises.readdir(destDir)).sort()).toEqual(['good.mp3']);
+    expect(await fs.promises.readFile(path.join(destDir, 'good.mp3'), 'utf-8')).toBe('good-data');
   });
 
   it('creates destination directory if it does not exist', async () => {
