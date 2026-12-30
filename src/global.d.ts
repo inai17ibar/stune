@@ -37,6 +37,8 @@ interface STuneAPI {
   mtpBrowse: (storageId: string, path: string) => Promise<any[]>;
   mtpDownloadFile: (storageId: string, remotePath: string) => Promise<string | null>;
   mtpGetDevices: () => Promise<any[]>;
+  /** 試聴用にダウンロードした一時ファイルを削除する */
+  mtpClearPlaybackCache: () => Promise<{ cleared: number }>;
 
   // Import
   importToLibrary: () => Promise<{ library: any; imported: number; skipped: number; errors: string[] } | null>;
