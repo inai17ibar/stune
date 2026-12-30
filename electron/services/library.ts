@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { readTrackMetadata, isSupportedAudioFile } from './metadata';
+import { externalizeCoverArt } from './coverArt';
 
 async function walkDirectory(dir: string): Promise<string[]> {
   const files: string[] = [];
@@ -66,7 +67,15 @@ export async function scanLibrary(folderPath: string): Promise<any> {
   for (let i = 0; i < audioFiles.length; i += batchSize) {
     const batch = audioFiles.slice(i, i + batchSize);
     const batchResults = await Promise.all(
-      batch.map((f) => readTrackMetadata(f))
+      batch.map(async (f) => {
+        const meta = await readTrackMetadata(f);
+        // metadata.ts は埋め込みジャケットを画像バイト列まるごとの base64 data URI で
+        // 返す。これを track に載せたままにすると、スキャン結果が丸ごと IPC を渡って
+        // renderer の store に残り、曲数に比例してメモリを食い潰す（#79）。
+        // libraryDb と同じく covers/<hash>.jpg に書き出し、URL だけを持たせる。
+        // 変換はバッチごとに行うので、base64 文字列は 1 バッチ分しか同時に存在しない。
+        return { ...meta, coverArt: await externalizeCoverArt(meta.coverArt) };
+      })
     );
     tracks.push(...batchResults);
   }

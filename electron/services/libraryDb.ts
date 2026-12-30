@@ -1,8 +1,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import * as crypto from 'crypto';
 import { app } from 'electron';
 import { readTrackMetadata, isSupportedAudioFile } from './metadata';
+import { saveCoverArt, coverArtToUrl, getCoversDir } from './coverArt';
 
 // ===== Types =====
 
@@ -53,10 +53,6 @@ function getDbPath(): string {
   return path.join(getDbDir(), 'sTuneLibrary.json');
 }
 
-function getCoversDir(): string {
-  return path.join(getDbDir(), 'covers');
-}
-
 function getDefaultMasterFolder(): string {
   return path.join(app.getPath('music'), 'sTunes');
 }
@@ -71,46 +67,6 @@ function createEmptyDb(): LibraryDatabase {
     lastScanned: new Date().toISOString(),
     tracks: {},
   };
-}
-
-/**
- * カバーアートの base64 データをファイルに保存し、パスを返す。
- * 既に保存済みなら既存パスを返す。
- */
-async function saveCoverArt(dataUri: string): Promise<string> {
-  const coversDir = getCoversDir();
-  await fs.promises.mkdir(coversDir, { recursive: true });
-
-  // data:image/jpeg;base64,... → extract
-  const match = dataUri.match(/^data:([^;]+);base64,(.+)$/);
-  if (!match) return dataUri; // not a data URI, return as-is
-
-  const mimeType = match[1];
-  const base64Data = match[2];
-  const hash = crypto.createHash('md5').update(base64Data.slice(0, 1000)).digest('hex');
-  const ext = mimeType.includes('png') ? 'png' : 'jpg';
-  const fileName = `${hash}.${ext}`;
-  const filePath = path.join(coversDir, fileName);
-
-  try {
-    await fs.promises.access(filePath);
-    // Already exists
-  } catch {
-    await fs.promises.writeFile(filePath, Buffer.from(base64Data, 'base64'));
-  }
-
-  return filePath;
-}
-
-/**
- * カバーアートのファイルパスを `stune-cover://` URL に変換する（フロントエンド送信用）。
- * ファイルは読まない（画像本体は renderer が stune-cover プロトコル経由で遅延取得する）。
- * data URI（レガシー / 保存前の一時値）はそのまま返す。
- */
-function coverArtToUrl(coverArt: string | null): string | null {
-  if (!coverArt) return null;
-  if (coverArt.startsWith('data:')) return coverArt;
-  return `stune-cover://${encodeURIComponent(coverArt)}`;
 }
 
 // ===== Core Functions =====
