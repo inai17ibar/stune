@@ -1,6 +1,12 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useStore } from '../stores/useStore';
 import TrackList from './TrackList';
+import {
+  albumArtistName,
+  findAlbum,
+  findArtistAlbums,
+} from '../utils/albumLookup';
+import type { AlbumKey } from '../utils/albumLookup';
 import type { Album } from '../types';
 
 export default function ArtistView() {
@@ -14,7 +20,8 @@ export default function ArtistView() {
     setTransferJob,
   } = useStore();
   const [selectedArtist, setSelectedArtist] = useState<string | null>(null);
-  const [selectedAlbumInArtist, setSelectedAlbumInArtist] = useState<Album | null>(null);
+  // Album のスナップショットではなくキーだけを保持する (#36)
+  const [selectedAlbumKey, setSelectedAlbumKey] = useState<AlbumKey | null>(null);
   const [isTransferring, setIsTransferring] = useState(false);
   const [transferTarget, setTransferTarget] = useState(0);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -23,7 +30,7 @@ export default function ArtistView() {
     if (!library) return [];
     const map = new Map<string, { albums: Album[]; trackCount: number }>();
     for (const album of library.albums) {
-      const artist = album.artist || 'Unknown Artist';
+      const artist = albumArtistName(album);
       if (!map.has(artist)) map.set(artist, { albums: [], trackCount: 0 });
       const entry = map.get(artist)!;
       entry.albums.push(album);
@@ -43,6 +50,34 @@ export default function ArtistView() {
     entries.sort((a, b) => a.name.localeCompare(b.name));
     return entries;
   }, [library, searchQuery]);
+
+  // 検索の絞り込みに影響されないよう、アーティストのアルバムは library から引き直す
+  const artistAlbums = useMemo(
+    () => findArtistAlbums(library, selectedArtist),
+    [library, selectedArtist]
+  );
+
+  // 詳細表示中のアルバムも library から毎回引き直す (#36)
+  const selectedAlbumInArtist = useMemo(
+    () => findAlbum(library, selectedAlbumKey),
+    [library, selectedAlbumKey]
+  );
+
+  // library から消えた選択（全曲削除・再スキャン等）は解除して一覧に戻る
+  useEffect(() => {
+    if (selectedAlbumKey && !selectedAlbumInArtist) {
+      setSelectedAlbumKey(null);
+      clearSelection();
+    }
+  }, [selectedAlbumKey, selectedAlbumInArtist, clearSelection]);
+
+  useEffect(() => {
+    if (library && selectedArtist && artistAlbums.length === 0) {
+      setSelectedArtist(null);
+      setSelectedAlbumKey(null);
+      clearSelection();
+    }
+  }, [library, selectedArtist, artistAlbums, clearSelection]);
 
   if (!library) {
     return (
@@ -80,15 +115,9 @@ export default function ArtistView() {
     try {
       const result = await window.stune.deleteLibraryTracks(filePaths, fromDisk);
       if (result.library) {
+        // library を差し替えれば詳細画面は自動で引き直される。
+        // アルバム / アーティストごと消えた場合は上の useEffect が一覧に戻す。
         setLibrary(result.library);
-        if (selectedAlbumInArtist) {
-          const remaining = selectedAlbumInArtist.tracks.filter(
-            (t) => !filePaths.includes(t.filePath)
-          );
-          if (remaining.length === 0) {
-            setSelectedAlbumInArtist(null);
-          }
-        }
       }
       clearSelection();
       if (result.errors.length > 0) {
@@ -109,9 +138,8 @@ export default function ArtistView() {
   };
 
   const handleTransferArtist = () => {
-    const artist = artists.find((a) => a.name === selectedArtist);
-    if (!artist) return;
-    const paths = artist.albums.flatMap((a) => a.tracks.map((t) => t.filePath));
+    if (artistAlbums.length === 0) return;
+    const paths = artistAlbums.flatMap((a) => a.tracks.map((t) => t.filePath));
     doTransfer(paths);
   };
 
@@ -135,12 +163,11 @@ export default function ArtistView() {
   };
 
   const handleDeleteArtist = (fromDisk: boolean) => {
-    const artist = artists.find((a) => a.name === selectedArtist);
-    if (!artist) return;
-    const paths = artist.albums.flatMap((a) => a.tracks.map((t) => t.filePath));
+    if (!selectedArtist || artistAlbums.length === 0) return;
+    const paths = artistAlbums.flatMap((a) => a.tracks.map((t) => t.filePath));
     const msg = fromDisk
-      ? `アーティスト「${artist.name}」(${paths.length} 曲) をライブラリとディスクから完全に削除しますか？`
-      : `アーティスト「${artist.name}」(${paths.length} 曲) をライブラリから削除しますか？`;
+      ? `アーティスト「${selectedArtist}」(${paths.length} 曲) をライブラリとディスクから完全に削除しますか？`
+      : `アーティスト「${selectedArtist}」(${paths.length} 曲) をライブラリから削除しますか？`;
     if (!confirm(msg)) return;
     doDelete(paths, fromDisk);
   };
@@ -152,7 +179,7 @@ export default function ArtistView() {
         <div className="album-detail-header">
           <button
             className="btn btn-ghost back-btn"
-            onClick={() => { setSelectedAlbumInArtist(null); clearSelection(); }}
+            onClick={() => { setSelectedAlbumKey(null); clearSelection(); }}
           >
             &#8592; {selectedArtist}
           </button>
@@ -266,8 +293,7 @@ export default function ArtistView() {
 
   // Artist > Albums list
   if (selectedArtist) {
-    const artist = artists.find((a) => a.name === selectedArtist);
-    if (!artist) return null;
+    const trackCount = artistAlbums.reduce((sum, a) => sum + a.tracks.length, 0);
 
     return (
       <div className="artist-detail-view">
@@ -278,9 +304,9 @@ export default function ArtistView() {
           >
             &#8592; Artists
           </button>
-          <h2>{artist.name}</h2>
+          <h2>{selectedArtist}</h2>
           <span className="view-subtitle">
-            {artist.albums.length} albums / {artist.trackCount} tracks
+            {artistAlbums.length} albums / {trackCount} tracks
           </span>
           <div className="artist-detail-actions">
             {devices.length > 0 && (
@@ -312,11 +338,11 @@ export default function ArtistView() {
           </div>
         </div>
         <div className="album-grid">
-          {artist.albums.map((album) => (
+          {artistAlbums.map((album) => (
             <div
               key={album.name}
               className="album-card"
-              onClick={() => { setSelectedAlbumInArtist(album); clearSelection(); }}
+              onClick={() => { setSelectedAlbumKey(album); clearSelection(); }}
             >
               {album.coverArt ? (
                 <img className="album-cover" src={album.coverArt} alt={album.name} />

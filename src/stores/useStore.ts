@@ -1,7 +1,8 @@
 import { create } from 'zustand';
+import { toAlbumKey } from '../utils/albumLookup';
+import type { AlbumKey } from '../utils/albumLookup';
 import type {
   TrackMetadata,
-  Album,
   Library,
   WalkmanDevice,
   ViewMode,
@@ -55,8 +56,12 @@ interface AppState {
   setTransferJob: (job: TransferJob | null) => void;
 
   // Album filter
-  selectedAlbum: Album | null;
-  setSelectedAlbum: (album: Album | null) => void;
+  /**
+   * 詳細表示中のアルバムは Album のスナップショットではなくキー (artist + name) で保持する。
+   * 実体は描画のたびに library.albums から引き直す (#36)。
+   */
+  selectedAlbumKey: AlbumKey | null;
+  setSelectedAlbumKey: (album: AlbumKey | null) => void;
 
   // Player
   nowPlaying: {
@@ -77,7 +82,7 @@ interface AppState {
 export const useStore = create<AppState>((set) => ({
   // View
   viewMode: 'library',
-  setViewMode: (mode) => set({ viewMode: mode, selectedAlbum: null }),
+  setViewMode: (mode) => set({ viewMode: mode, selectedAlbumKey: null }),
 
   // Library
   library: null,
@@ -137,8 +142,8 @@ export const useStore = create<AppState>((set) => ({
   setTransferJob: (transferJob) => set({ transferJob }),
 
   // Album filter
-  selectedAlbum: null,
-  setSelectedAlbum: (selectedAlbum) => set({ selectedAlbum }),
+  selectedAlbumKey: null,
+  setSelectedAlbumKey: (album) => set({ selectedAlbumKey: toAlbumKey(album) }),
 
   // Player
   nowPlaying: null,

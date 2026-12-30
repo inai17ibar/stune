@@ -1,14 +1,15 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useStore } from '../stores/useStore';
 import TrackList from './TrackList';
+import { findAlbum } from '../utils/albumLookup';
 import type { Album } from '../types';
 
 export default function AlbumView() {
   const {
     library,
     setLibrary,
-    selectedAlbum,
-    setSelectedAlbum,
+    selectedAlbumKey,
+    setSelectedAlbumKey,
     devices,
     selectedTracks,
     clearSelection,
@@ -17,6 +18,20 @@ export default function AlbumView() {
   const [isTransferring, setIsTransferring] = useState(false);
   const [transferTarget, setTransferTarget] = useState(0);
   const [isDeleting, setIsDeleting] = useState(false);
+
+  // スナップショットではなく library から毎回引き直す (#36)
+  const selectedAlbum = useMemo(
+    () => findAlbum(library, selectedAlbumKey),
+    [library, selectedAlbumKey]
+  );
+
+  // 選択中アルバムが library から消えた（全曲削除・再スキャン等）なら一覧に戻す
+  useEffect(() => {
+    if (selectedAlbumKey && !selectedAlbum) {
+      setSelectedAlbumKey(null);
+      clearSelection();
+    }
+  }, [selectedAlbumKey, selectedAlbum, setSelectedAlbumKey, clearSelection]);
 
   if (!library) {
     return (
@@ -54,16 +69,9 @@ export default function AlbumView() {
     try {
       const result = await window.stune.deleteLibraryTracks(filePaths, fromDisk);
       if (result.library) {
+        // library を差し替えれば詳細画面は自動で引き直される。
+        // アルバムごと消えた場合は上の useEffect が一覧に戻す。
         setLibrary(result.library);
-        // If we deleted the entire selected album, go back to grid
-        if (selectedAlbum) {
-          const remaining = selectedAlbum.tracks.filter(
-            (t) => !filePaths.includes(t.filePath)
-          );
-          if (remaining.length === 0) {
-            setSelectedAlbum(null);
-          }
-        }
       }
       clearSelection();
       if (result.errors.length > 0) {
@@ -108,7 +116,7 @@ export default function AlbumView() {
         <div className="album-detail-header">
           <button
             className="btn btn-ghost back-btn"
-            onClick={() => { setSelectedAlbum(null); clearSelection(); }}
+            onClick={() => { setSelectedAlbumKey(null); clearSelection(); }}
           >
             &#8592; Albums
           </button>
@@ -234,7 +242,7 @@ export default function AlbumView() {
           <AlbumCard
             key={`${album.artist}-${album.name}`}
             album={album}
-            onClick={() => { setSelectedAlbum(album); clearSelection(); }}
+            onClick={() => { setSelectedAlbumKey(album); clearSelection(); }}
           />
         ))}
       </div>
