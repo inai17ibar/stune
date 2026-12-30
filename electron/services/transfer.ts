@@ -69,16 +69,61 @@ async function copyFileWithStream(
   source: string,
   destination: string
 ): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const readStream = fs.createReadStream(source);
-    const writeStream = fs.createWriteStream(destination);
+  const readStream = fs.createReadStream(source);
+  const writeStream = fs.createWriteStream(destination);
 
-    readStream.on('error', reject);
-    writeStream.on('error', reject);
-    writeStream.on('finish', resolve);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
 
-    readStream.pipe(writeStream);
+      const fail = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      };
+
+      readStream.on('error', fail);
+      writeStream.on('error', fail);
+      writeStream.on('finish', () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      });
+
+      readStream.pipe(writeStream);
+    });
+  } catch (err) {
+    // Transfer failed partway through (USB unplugged, disk full, read error...).
+    // Tear down the streams and remove the half-written destination file so the
+    // device is never left with an unplayable track that later scans would
+    // mistake for a healthy one.
+    readStream.destroy();
+    await closeStream(writeStream);
+    await unlinkQuietly(destination);
+    throw err;
+  }
+}
+
+/** Destroy a write stream and wait until its file descriptor is closed. */
+function closeStream(writeStream: fs.WriteStream): Promise<void> {
+  return new Promise((resolve) => {
+    if (writeStream.closed || writeStream.destroyed) {
+      resolve();
+      return;
+    }
+    writeStream.once('close', () => resolve());
+    writeStream.once('error', () => resolve());
+    writeStream.destroy();
   });
+}
+
+/** Best-effort delete; a missing or undeletable file must not mask the real error. */
+async function unlinkQuietly(filePath: string): Promise<void> {
+  try {
+    await fs.promises.unlink(filePath);
+  } catch {
+    /* ignore - nothing to clean up, or the device is already gone */
+  }
 }
 
 async function fileExists(filePath: string): Promise<boolean> {
