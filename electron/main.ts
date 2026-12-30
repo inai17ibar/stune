@@ -2,7 +2,7 @@ import { app, BrowserWindow, ipcMain, dialog, shell, protocol, net } from 'elect
 import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
-import { scanDevice } from './services/library';
+import { scanDevice, resolveDeviceMusicRoots } from './services/library';
 import { getConnectedWalkman, watchDevices, refreshDevices } from './services/device';
 import { ejectDevice } from './services/eject';
 import { copyTracks } from './services/transfer';
@@ -368,21 +368,26 @@ handleTrusted(
 
     // USB-mounted device
     const errors: string[] = [];
+    // Same folders scanDevice() lists tracks from, so anything shown on the
+    // device screen can be deleted -- including volumes with no MUSIC folder.
+    const musicRoots = await resolveDeviceMusicRoots(args.mountPath);
+    const canonicalMount = await fs.promises.realpath(args.mountPath);
+    const allowedRoots: string[] = [];
+    for (const root of musicRoots) {
+      try {
+        // A music folder must be the mount point itself or live inside it;
+        // a symlinked MUSIC folder pointing elsewhere is never allowed.
+        const canonicalRoot = await fs.promises.realpath(root);
+        if (canonicalRoot === canonicalMount || isWithin(canonicalMount, canonicalRoot)) allowedRoots.push(root);
+      } catch (error: any) { if (error.code !== 'ENOENT') throw error; }
+    }
     for (const filePath of args.filePaths) {
       try {
-        const musicRoots = ['MUSIC', 'Music', 'music'].map((name) => path.join(args.mountPath, name));
-        const canonicalMount = await fs.promises.realpath(args.mountPath);
-        const allowedRoots: string[] = [];
-        for (const root of musicRoots) {
-          try {
-            if (isWithin(canonicalMount, await fs.promises.realpath(root))) allowedRoots.push(root);
-          } catch (error: any) { if (error.code !== 'ENOENT') throw error; }
-        }
         await validateAudioDeletion(filePath, allowedRoots);
         await fs.promises.unlink(filePath);
 
-        // Clean up empty parent directories up to the MUSIC folder
-        const musicRoot = path.join(args.mountPath, 'MUSIC');
+        // Clean up empty parent directories up to the music folder it lived in
+        const musicRoot = allowedRoots.find((root) => isWithin(root, filePath)) ?? args.mountPath;
         let dir = path.dirname(filePath);
         while (dir.startsWith(musicRoot + path.sep)) {
           const entries = await fs.promises.readdir(dir);

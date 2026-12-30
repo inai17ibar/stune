@@ -83,25 +83,41 @@ export async function scanLibrary(folderPath: string): Promise<any> {
   };
 }
 
-export async function scanDevice(mountPath: string): Promise<any> {
-  // NW-A300 stores music in MUSIC folder
-  const possiblePaths = [
-    path.join(mountPath, 'MUSIC'),
-    path.join(mountPath, 'Music'),
-    path.join(mountPath, 'music'),
-    mountPath,
-  ];
+/** Folder names a Walkman may use for its music root, in priority order. */
+export const DEVICE_MUSIC_FOLDER_NAMES = ['MUSIC', 'Music', 'music'] as const;
 
-  let musicPath = mountPath;
-  for (const p of possiblePaths) {
+/**
+ * Every folder on a mounted device that may hold its music, in priority order.
+ *
+ * Single source of truth shared by scanning (`scanDevice`, which takes the
+ * first entry) and the deletion allow-list in `main.ts` (which allows them
+ * all), so the tracks we list are exactly the tracks that can be deleted.
+ * Several names can match at once on a case-insensitive volume, hence a list.
+ * Devices without any music folder (e.g. a volume named "SONY" or an SD card
+ * with music at the root) fall back to the mount point itself.
+ */
+export async function resolveDeviceMusicRoots(mountPath: string): Promise<string[]> {
+  const roots: string[] = [];
+  for (const name of DEVICE_MUSIC_FOLDER_NAMES) {
+    const candidate = path.join(mountPath, name);
     try {
-      await fs.promises.access(p);
-      musicPath = p;
-      break;
+      await fs.promises.access(candidate);
+      roots.push(candidate);
     } catch {
       continue;
     }
   }
+  return roots.length > 0 ? roots : [mountPath];
+}
+
+/** The folder a device's tracks are scanned from. */
+export async function resolveDeviceMusicPath(mountPath: string): Promise<string> {
+  return (await resolveDeviceMusicRoots(mountPath))[0];
+}
+
+export async function scanDevice(mountPath: string): Promise<any> {
+  // NW-A300 stores music in MUSIC folder; otherwise scan the volume root
+  const musicPath = await resolveDeviceMusicPath(mountPath);
 
   const library = await scanLibrary(musicPath);
 
