@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useStore } from '../stores/useStore';
+import {
+  buildRemoveFolderConfirmMessage,
+  countTracksInFolder,
+  folderDisplayName,
+} from '../utils/libraryFolder';
 
 export default function Sidebar() {
   const [mtpCliAvailable, setMtpCliAvailable] = useState<boolean | null>(null);
@@ -100,6 +105,10 @@ export default function Sidebar() {
 
   const handleRemoveFolder = async (folderPath: string) => {
     if (!window.stune) return;
+    // フォルダを外すと配下トラックの評価・再生回数・タグ・追加日も DB から消え、
+    // 取り消せない。曲/アルバムの削除と同様に必ず確認を挟む。
+    const trackCount = countTracksInFolder(library?.tracks ?? [], folderPath);
+    if (!confirm(buildRemoveFolderConfirmMessage(folderPath, trackCount))) return;
     try {
       const lib = await window.stune.removeLibraryFolder(folderPath);
       setLibrary(lib);
@@ -246,7 +255,7 @@ export default function Sidebar() {
               {libraryPaths.map((fp) => (
                 <div key={fp} className="library-folder-item">
                   <span className="folder-path" title={fp}>
-                    {fp.split('/').pop()}
+                    {folderDisplayName(fp)}
                   </span>
                   <button
                     className="folder-remove"
