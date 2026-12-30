@@ -16,8 +16,9 @@ export default function TrackList({ tracks }: TrackListProps) {
     sortOrder,
     searchQuery,
     nowPlaying,
+    isPaused,
     playAlbum,
-    setNowPlaying,
+    togglePause,
   } = useStore();
 
   const filteredAndSorted = useMemo(() => {
@@ -56,7 +57,8 @@ export default function TrackList({ tracks }: TrackListProps) {
   const handlePlay = (index: number) => {
     const track = filteredAndSorted[index];
     if (nowPlaying?.filePath === track.filePath) {
-      setNowPlaying(null);
+      // 再生中の曲を再クリック: 再生位置と nowPlaying を保ったまま一時停止/再開
+      togglePause();
     } else {
       playAlbum(filteredAndSorted, index);
     }
@@ -90,11 +92,12 @@ export default function TrackList({ tracks }: TrackListProps) {
 
       <div className="track-list-body">
         {filteredAndSorted.map((track, i) => {
-          const isTrackPlaying = nowPlaying?.filePath === track.filePath;
+          const isCurrentTrack = nowPlaying?.filePath === track.filePath;
+          const isTrackPlaying = isCurrentTrack && !isPaused;
           return (
             <div
               key={track.filePath}
-              className={`track-row ${selectedTracks.has(track.filePath) ? 'selected' : ''} ${isTrackPlaying ? 'playing' : ''}`}
+              className={`track-row ${selectedTracks.has(track.filePath) ? 'selected' : ''} ${isCurrentTrack ? 'playing' : ''}`}
               onDoubleClick={() => handlePlay(i)}
             >
               <div className="track-col track-col-check">
@@ -111,7 +114,7 @@ export default function TrackList({ tracks }: TrackListProps) {
                   type="button"
                   className="track-play-btn"
                   onClick={(e) => { e.stopPropagation(); handlePlay(i); }}
-                  title="Play"
+                  title={isTrackPlaying ? 'Pause' : 'Play'}
                 >
                   {isTrackPlaying ? '\u23F8' : '\u25B6'}
                 </button>

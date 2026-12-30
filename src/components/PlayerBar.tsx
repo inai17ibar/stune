@@ -2,15 +2,24 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import { useStore } from '../stores/useStore';
 
 export default function PlayerBar() {
-  const { nowPlaying, playNext, playPrev, setNowPlaying } = useStore();
+  const {
+    nowPlaying,
+    isPaused,
+    playNext,
+    playPrev,
+    setPaused,
+    togglePause,
+    stopPlayback,
+  } = useStore();
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
 
-  // Keep a stable ref to playNext to avoid re-registering listeners
+  // Keep stable refs so the listeners registered once stay up to date
   const playNextRef = useRef(playNext);
   playNextRef.current = playNext;
+  const setPausedRef = useRef(setPaused);
+  setPausedRef.current = setPaused;
 
   // Create audio element once
   useEffect(() => {
@@ -19,12 +28,10 @@ export default function PlayerBar() {
 
     const onTimeUpdate = () => setCurrentTime(audio.currentTime);
     const onDurationChange = () => setDuration(audio.duration || 0);
-    const onEnded = () => {
-      setIsPlaying(false);
-      playNextRef.current();
-    };
-    const onPlay = () => setIsPlaying(true);
-    const onPause = () => setIsPlaying(false);
+    // 最後の曲なら playNext が nowPlaying を保持したまま停止状態にする
+    const onEnded = () => playNextRef.current();
+    const onPlay = () => setPausedRef.current(false);
+    const onPause = () => setPausedRef.current(true);
 
     audio.addEventListener('timeupdate', onTimeUpdate);
     audio.addEventListener('durationchange', onDurationChange);
@@ -50,26 +57,29 @@ export default function PlayerBar() {
     if (!nowPlaying) {
       audio.pause();
       audio.src = '';
-      setIsPlaying(false);
       setCurrentTime(0);
       setDuration(0);
       return;
     }
 
-    const src = `stune-audio://${encodeURIComponent(nowPlaying.filePath)}`;
-    audio.src = src;
-    audio.play().then(() => setIsPlaying(true)).catch(() => setIsPlaying(false));
+    audio.src = `stune-audio://${encodeURIComponent(nowPlaying.filePath)}`;
+    audio.play().catch(() => setPausedRef.current(true));
   }, [nowPlaying?.filePath]);
 
-  const togglePlay = useCallback(() => {
+  // Reflect the store's play/pause state onto the audio element.
+  // The element's own play/pause events write back through setPaused, so only
+  // act when the two actually disagree.
+  useEffect(() => {
     const audio = audioRef.current;
-    if (!audio) return;
-    if (isPlaying) {
-      audio.pause();
-    } else {
-      audio.play();
+    if (!audio || !nowPlaying) return;
+    if (isPaused) {
+      if (!audio.paused) audio.pause();
+    } else if (audio.paused) {
+      // 最後まで再生し終わった曲を再開するときは先頭に戻す
+      if (audio.ended) audio.currentTime = 0;
+      audio.play().catch(() => setPausedRef.current(true));
     }
-  }, [isPlaying]);
+  }, [isPaused, nowPlaying?.filePath]);
 
   const stop = useCallback(() => {
     const audio = audioRef.current;
@@ -77,11 +87,10 @@ export default function PlayerBar() {
       audio.pause();
       audio.src = '';
     }
-    setIsPlaying(false);
     setCurrentTime(0);
     setDuration(0);
-    setNowPlaying(null);
-  }, [setNowPlaying]);
+    stopPlayback();
+  }, [stopPlayback]);
 
   const seek = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const audio = audioRef.current;
@@ -115,8 +124,12 @@ export default function PlayerBar() {
         <button className="btn btn-icon" onClick={playPrev} title="Previous">
           &#9198;
         </button>
-        <button className="btn btn-icon play-btn" onClick={togglePlay} title={isPlaying ? 'Pause' : 'Play'}>
-          {isPlaying ? '\u23F8' : '\u25B6'}
+        <button
+          className="btn btn-icon play-btn"
+          onClick={togglePause}
+          title={isPaused ? 'Play' : 'Pause'}
+        >
+          {isPaused ? '\u25B6' : '\u23F8'}
         </button>
         <button className="btn btn-icon" onClick={stop} title="Stop">
           &#9632;

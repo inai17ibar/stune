@@ -21,7 +21,7 @@ export default function Sidebar() {
     connectionToast,
     setConnectionToast,
     nowPlaying,
-    setNowPlaying,
+    stopPlayback,
   } = useStore();
 
   const showError = (msg: string) => {
@@ -128,7 +128,7 @@ export default function Sidebar() {
     setEjectingPath(mountPath);
     try {
       // デバイス上のファイルを再生していると「使用中」で取り出せないので先に停止する
-      if (nowPlaying?.filePath.startsWith(`${mountPath}/`)) setNowPlaying(null);
+      if (nowPlaying?.filePath.startsWith(`${mountPath}/`)) stopPlayback();
 
       const result = await window.stune.ejectDevice(mountPath);
       if (!result.success) {

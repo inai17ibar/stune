@@ -68,8 +68,19 @@ interface AppState {
     duration: number;
   } | null;
   playlist: TrackMetadata[];
+  /**
+   * 一時停止中かどうか。`nowPlaying` が残っていても再生していない状態
+   * （行の一時停止ボタン / PlayerBar の一時停止 / 最後の曲の再生終了）を表す。
+   */
+  isPaused: boolean;
   setNowPlaying: (track: TrackMetadata | null) => void;
   playAlbum: (tracks: TrackMetadata[], startIndex?: number) => void;
+  /** 再生/一時停止の状態を明示的に設定する（audio 要素のイベントから同期） */
+  setPaused: (paused: boolean) => void;
+  /** 再生中なら一時停止、一時停止中なら再開する（nowPlaying は保持） */
+  togglePause: () => void;
+  /** 再生を完全に停止し、プレイヤーバーを閉じる */
+  stopPlayback: () => void;
   playNext: () => void;
   playPrev: () => void;
 }
@@ -143,6 +154,7 @@ export const useStore = create<AppState>((set) => ({
   // Player
   nowPlaying: null,
   playlist: [],
+  isPaused: false,
   setNowPlaying: (track) =>
     set({
       nowPlaying: track
@@ -155,6 +167,7 @@ export const useStore = create<AppState>((set) => ({
             duration: track.duration,
           }
         : null,
+      isPaused: false,
     }),
   playAlbum: (tracks, startIndex = 0) =>
     set({
@@ -169,7 +182,15 @@ export const useStore = create<AppState>((set) => ({
             duration: tracks[startIndex].duration,
           }
         : null,
+      isPaused: false,
     }),
+  setPaused: (isPaused) =>
+    set((state) => (state.nowPlaying ? { isPaused } : {})),
+  togglePause: () =>
+    set((state) =>
+      state.nowPlaying ? { isPaused: !state.isPaused } : {}
+    ),
+  stopPlayback: () => set({ nowPlaying: null, isPaused: false }),
   playNext: () =>
     set((state) => {
       if (!state.nowPlaying || state.playlist.length === 0) return {};
@@ -177,7 +198,9 @@ export const useStore = create<AppState>((set) => ({
         (t) => t.filePath === state.nowPlaying!.filePath
       );
       const next = state.playlist[idx + 1];
-      if (!next) return { nowPlaying: null };
+      // 最後の曲まで来たら nowPlaying は保持したまま停止状態にする
+      // （プレイヤーバーと再生中ハイライトを残す）
+      if (!next) return { isPaused: true };
       return {
         nowPlaying: {
           filePath: next.filePath,
@@ -187,6 +210,7 @@ export const useStore = create<AppState>((set) => ({
           coverArt: next.coverArt,
           duration: next.duration,
         },
+        isPaused: false,
       };
     }),
   playPrev: () =>
@@ -196,6 +220,7 @@ export const useStore = create<AppState>((set) => ({
         (t) => t.filePath === state.nowPlaying!.filePath
       );
       const prev = state.playlist[idx - 1];
+      // 先頭なら現在の曲を保持したまま何もしない（playNext と対称）
       if (!prev) return {};
       return {
         nowPlaying: {
@@ -206,6 +231,7 @@ export const useStore = create<AppState>((set) => ({
           coverArt: prev.coverArt,
           duration: prev.duration,
         },
+        isPaused: false,
       };
     }),
 }));
