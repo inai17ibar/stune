@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -11,6 +11,7 @@ const shared = vi.hoisted(() => {
   const COVER_BYTES = 200 * 1024; // a modest 200 KB album jacket
   return {
     COVER_BYTES,
+    userData: '', // per-test temp dir, set in beforeEach
     readTrackMetadata: vi.fn(async (filePath: string) => ({
       filePath,
       fileName: filePath.split('/').pop()!,
@@ -38,13 +39,25 @@ vi.mock('../metadata', async (importOriginal) => ({
   readTrackMetadata: shared.readTrackMetadata,
 }));
 
+// Point covers/ at a directory this test owns, so cleanup can never reach the
+// app's real `{userData}/covers`.
+vi.mock('electron', () => ({
+  app: { getPath: () => shared.userData },
+}));
+
 import { scanDevice } from '../library';
 
 const dirs: string[] = [];
 
+beforeEach(async () => {
+  shared.userData = await fs.mkdtemp(path.join(os.tmpdir(), 'stune-devscale-userdata-'));
+  dirs.push(shared.userData);
+});
+
 afterEach(async () => {
   for (const d of dirs.splice(0)) await fs.rm(d, { recursive: true, force: true });
-  shared.readTrackMetadata.mockClear();
+  // mockReset restores the implementation passed to vi.fn() (vitest 3+)
+  shared.readTrackMetadata.mockReset();
 });
 
 async function makeDevice(trackCount: number): Promise<string> {
@@ -105,11 +118,35 @@ describe('scanDevice payload (audit: scale)', () => {
     );
     const written = await fs.readFile(coverPath);
     expect(written).toEqual(Buffer.alloc(shared.COVER_BYTES, 0xab));
-    dirs.push(path.dirname(coverPath));
+    expect(path.dirname(coverPath)).toBe(path.join(shared.userData, 'covers'));
 
     // The identical jacket is stored once, not once per track.
     const uniqueCovers = new Set(device.tracks.map((t: any) => t.coverArt));
     expect(uniqueCovers.size).toBe(1);
+  });
+
+  it('keeps jackets apart when they share the same leading bytes', async () => {
+    // Baseline JPEGs from one encoder open with identical JFIF/DQT/DHT headers,
+    // so only the bytes after them tell two jackets apart.
+    const header = Buffer.alloc(2048, 0x11);
+    const jackets = [0x01, 0x02].map((fill) => Buffer.concat([header, Buffer.alloc(4096, fill)]));
+    const base = await shared.readTrackMetadata('/unused.flac');
+    shared.readTrackMetadata.mockImplementation(async (filePath: string) => ({
+      ...base,
+      filePath,
+      coverArt:
+        'data:image/jpeg;base64,' +
+        jackets[path.basename(filePath).startsWith('01') ? 0 : 1].toString('base64'),
+    }));
+
+    const device = await scanDevice(await makeDevice(2));
+
+    expect(device.tracks).toHaveLength(2);
+    for (const track of device.tracks) {
+      const coverPath = decodeURIComponent(track.coverArt.replace('stune-cover://', ''));
+      const expected = jackets[path.basename(track.filePath).startsWith('01') ? 0 : 1];
+      expect((await fs.readFile(coverPath)).equals(expected)).toBe(true);
+    }
   });
 
   it('leaves tracks without a jacket at null', async () => {

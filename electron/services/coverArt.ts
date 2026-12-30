@@ -32,7 +32,9 @@ export async function saveCoverArt(dataUri: string): Promise<string> {
 
   const mimeType = match[1];
   const base64Data = match[2];
-  const hash = crypto.createHash('md5').update(base64Data.slice(0, 1000)).digest('hex');
+  // 画像全体をハッシュする。先頭だけだと、同じエンコーダの JPEG はヘッダが一致する
+  // ため、別アルバムのジャケットが同じファイル名に衝突して違う絵が表示される。
+  const hash = crypto.createHash('md5').update(base64Data).digest('hex');
   const ext = mimeType.includes('png') ? 'png' : 'jpg';
   const fileName = `${hash}.${ext}`;
   const filePath = path.join(coversDir, fileName);
