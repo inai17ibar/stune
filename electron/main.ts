@@ -258,9 +258,16 @@ handleTrusted(
     try {
       for (const filePath of args.sourcePaths) {
         const track = libraryDb.tracks[filePath];
-        const artist = sanitizePathSegment(track?.artist || 'Unknown Artist');
-        const album = sanitizePathSegment(track?.album || 'Unknown Album');
         const origFileName = path.basename(filePath);
+        // ライブラリに無いパス (例: デバイス画面の選択が残ったまま転送された) は
+        // Unknown Artist/Unknown Album として黙ってコピーせず、エラーにする (#76)
+        if (!track) {
+          errors.push(`${origFileName}: Track is not registered in the library`);
+          completed++;
+          continue;
+        }
+        const artist = sanitizePathSegment(track.artist || 'Unknown Artist');
+        const album = sanitizePathSegment(track.album || 'Unknown Album');
         // Track-number-prefixed filename for correct playback order.
         // Shared with syncDiff so diff detection stays in lockstep with transfer.
         const destFileName = buildTransferFileName({
