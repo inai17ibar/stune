@@ -741,6 +741,102 @@ describe('scanFolderIntoDb with unreadable folders (#41)', () => {
   });
 });
 
+// ===== #10: name-prefixed sibling folders must not be collateral damage =====
+
+describe('sibling folders with a name prefix (#10)', () => {
+  it('removeFolderFromDb only removes the folder itself, not "Alpha" next to "A"', () => {
+    const db = makeDb({ libraryPaths: ['/music/A', '/music/Alpha'] });
+    const aTrack = '/music/A/song.mp3';
+    const alphaTrack = '/music/Alpha/Artist/song.mp3';
+    db.tracks[aTrack] = makeTrack({ filePath: aTrack });
+    db.tracks[alphaTrack] = makeTrack({
+      filePath: alphaTrack,
+      rating: 5,
+      playCount: 42,
+      tags: ['favorite'],
+    });
+
+    const result = removeFolderFromDb(db, '/music/A');
+
+    expect(result.libraryPaths).toEqual(['/music/Alpha']);
+    expect(result.tracks[aTrack]).toBeUndefined();
+    expect(result.tracks[alphaTrack]).toBeDefined();
+    expect(result.tracks[alphaTrack].rating).toBe(5);
+    expect(result.tracks[alphaTrack].playCount).toBe(42);
+    expect(result.tracks[alphaTrack].tags).toEqual(['favorite']);
+  });
+
+  it('removeFolderFromDb removes a track recorded at the folder path itself', () => {
+    const db = makeDb({ libraryPaths: ['/music/A'] });
+    db.tracks['/music/A'] = makeTrack({ filePath: '/music/A' });
+
+    const result = removeFolderFromDb(db, '/music/A');
+
+    expect(result.tracks['/music/A']).toBeUndefined();
+  });
+
+  it('removeFolderFromDb tolerates a trailing separator on the folder path', () => {
+    const db = makeDb({ libraryPaths: ['/music/A/'] });
+    const aTrack = '/music/A/song.mp3';
+    const alphaTrack = '/music/Alpha/song.mp3';
+    db.tracks[aTrack] = makeTrack({ filePath: aTrack });
+    db.tracks[alphaTrack] = makeTrack({ filePath: alphaTrack });
+
+    const result = removeFolderFromDb(db, '/music/A/');
+
+    expect(result.tracks[aTrack]).toBeUndefined();
+    expect(result.tracks[alphaTrack]).toBeDefined();
+  });
+
+  it('scanFolderIntoDb rescan of "A" keeps tracks and custom metadata under sibling "Alpha"', async () => {
+    const root = await fs.promises.mkdtemp('/tmp/stune-sibling-test-');
+    try {
+      const folderA = path.join(root, 'A');
+      const folderAlpha = path.join(root, 'Alpha');
+      await fs.promises.mkdir(folderA);
+      await fs.promises.mkdir(path.join(folderAlpha, 'Artist'), { recursive: true });
+
+      const aTrack = path.join(folderA, 'a.mp3');
+      const alphaTrack = path.join(folderAlpha, 'Artist', 'alpha.mp3');
+      await fs.promises.writeFile(aTrack, '');
+      await fs.promises.writeFile(alphaTrack, '');
+
+      const db = makeDb({ libraryPaths: [folderA, folderAlpha] });
+      for (const p of [aTrack, alphaTrack]) {
+        const stats = await fs.promises.stat(p);
+        // lastModified matches mtime so the scan skips re-reading metadata.
+        db.tracks[p] = makeTrack({
+          filePath: p,
+          fileName: path.basename(p),
+          lastModified: stats.mtimeMs,
+          rating: 5,
+          playCount: 42,
+          tags: ['favorite'],
+        });
+      }
+      // A ghost under Alpha: the scan of A must not clean up Alpha's subtree
+      // at all, not even entries whose files are really gone.
+      const alphaGhost = path.join(folderAlpha, 'gone.mp3');
+      db.tracks[alphaGhost] = makeTrack({ filePath: alphaGhost, fileName: 'gone.mp3' });
+      // ...while a ghost under A itself is still cleaned up.
+      const aGhost = path.join(folderA, 'gone.mp3');
+      db.tracks[aGhost] = makeTrack({ filePath: aGhost, fileName: 'gone.mp3' });
+
+      await scanFolderIntoDb(db, folderA);
+
+      expect(db.tracks[alphaTrack]).toBeDefined();
+      expect(db.tracks[alphaTrack].rating).toBe(5);
+      expect(db.tracks[alphaTrack].playCount).toBe(42);
+      expect(db.tracks[alphaTrack].tags).toEqual(['favorite']);
+      expect(db.tracks[alphaGhost]).toBeDefined();
+      expect(db.tracks[aTrack]).toBeDefined();
+      expect(db.tracks[aGhost]).toBeUndefined();
+    } finally {
+      await fs.promises.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
 // ===== #44: corrupt DB is quarantined, never silently overwritten =====
 
 describe('loadLibraryDb corrupt DB handling (#44)', () => {
