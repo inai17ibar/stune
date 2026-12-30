@@ -214,13 +214,14 @@ export default function LibraryView() {
   const sortOrder = useStore((s) => s.sortOrder);
   const selectedCount = useStore((s) => s.selectedTracks.size);
   const nowPlayingPath = useStore((s) => s.nowPlaying?.filePath ?? null);
+  const isPaused = useStore((s) => s.isPaused);
   const devices = useStore((s) => s.devices);
-  const { setLibrary, clearSelection, playAlbum, setNowPlaying, setTransferJob } = useStore(
+  const { setLibrary, clearSelection, playAlbum, togglePause, setTransferJob } = useStore(
     useShallow((s) => ({
       setLibrary: s.setLibrary,
       clearSelection: s.clearSelection,
       playAlbum: s.playAlbum,
-      setNowPlaying: s.setNowPlaying,
+      togglePause: s.togglePause,
       setTransferJob: s.setTransferJob,
     }))
   );
@@ -352,12 +353,13 @@ export default function LibraryView() {
       // Read nowPlaying at call time so this callback doesn't depend on it
       // (otherwise every track change would give it a new identity).
       if (useStore.getState().nowPlaying?.filePath === track.filePath) {
-        setNowPlaying(null);
+        // 再生中の曲を再クリック: 再生位置と nowPlaying を保ったまま一時停止/再開
+        togglePause();
       } else {
         playAlbum(album.tracks, index);
       }
     },
-    [playAlbum, setNowPlaying]
+    [playAlbum, togglePause]
   );
 
   if (!library) {
@@ -508,6 +510,7 @@ export default function LibraryView() {
             key={albumKey(album)}
             album={album}
             nowPlayingPath={nowPlayingPath}
+            isPaused={isPaused}
             onPlayTrack={handlePlayTrack}
             showTransfer={devices.length > 0}
             isTransferring={isTransferring}
@@ -532,6 +535,7 @@ export default function LibraryView() {
 const AlbumSection = memo(function AlbumSection({
   album,
   nowPlayingPath,
+  isPaused,
   onPlayTrack,
   showTransfer,
   isTransferring,
@@ -541,6 +545,7 @@ const AlbumSection = memo(function AlbumSection({
 }: {
   album: Album;
   nowPlayingPath: string | null;
+  isPaused: boolean;
   onPlayTrack: (album: Album, track: TrackMetadata, index: number) => void;
   showTransfer?: boolean;
   isTransferring?: boolean;
@@ -613,7 +618,8 @@ const AlbumSection = memo(function AlbumSection({
             album={album}
             track={track}
             index={i}
-            isPlaying={nowPlayingPath === track.filePath}
+            isCurrent={nowPlayingPath === track.filePath}
+            isPlaying={nowPlayingPath === track.filePath && !isPaused}
             onPlayTrack={onPlayTrack}
           />
         ))}
@@ -626,12 +632,16 @@ const AlbumTrackRow = memo(function AlbumTrackRow({
   album,
   track,
   index,
+  isCurrent,
   isPlaying,
   onPlayTrack,
 }: {
   album: Album;
   track: TrackMetadata;
   index: number;
+  /** 再生対象の曲（一時停止中も含む）: 行のハイライトに使う */
+  isCurrent: boolean;
+  /** 実際に再生中: 一時停止アイコンの表示に使う */
   isPlaying: boolean;
   onPlayTrack: (album: Album, track: TrackMetadata, index: number) => void;
 }) {
@@ -644,7 +654,7 @@ const AlbumTrackRow = memo(function AlbumTrackRow({
 
   return (
     <div
-      className={`album-track-row ${isSelected ? 'selected' : ''} ${isPlaying ? 'playing' : ''}`}
+      className={`album-track-row ${isSelected ? 'selected' : ''} ${isCurrent ? 'playing' : ''}`}
       onDoubleClick={onPlay}
     >
       <input
@@ -659,7 +669,7 @@ const AlbumTrackRow = memo(function AlbumTrackRow({
         type="button"
         className="track-play-btn"
         onClick={(e) => { e.stopPropagation(); onPlay(); }}
-        title="Play"
+        title={isPlaying ? 'Pause' : 'Play'}
       >
         {isPlaying ? '⏸' : '▶'}
       </button>
