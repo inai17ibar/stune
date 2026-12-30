@@ -1,4 +1,11 @@
 interface STuneAPI {
+  /**
+   * ドロップされた File の絶対パスを返す（webUtils.getPathForFile のラッパー）。
+   * Electron 32 で File.path が削除されたため、代わりにこれを使う。
+   * 取得できない場合は空文字を返す。
+   */
+  getPathForFile: (file: File) => string;
+
   selectLibraryFolder: () => Promise<string | null>;
 
   // Library DB (persistent JSON storage)

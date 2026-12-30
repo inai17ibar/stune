@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useStore } from '../stores/useStore';
+import { resolveDroppedPaths, describeFailedDrop } from '../utils/dropPaths';
 
 export default function Sidebar() {
   const [mtpCliAvailable, setMtpCliAvailable] = useState<boolean | null>(null);
@@ -169,14 +170,28 @@ export default function Sidebar() {
     if (!window.stune) return;
 
     const files = e.dataTransfer.files;
-    if (files.length === 0) return;
-
-    const paths: string[] = [];
-    for (let i = 0; i < files.length; i++) {
-      const f = files[i] as File & { path?: string };
-      if (f.path) paths.push(f.path);
+    if (files.length === 0) {
+      showError('ドロップされたファイルを読み取れませんでした。');
+      return;
     }
-    if (paths.length === 0) return;
+
+    // Electron 32 で File.path が削除されたので webUtils.getPathForFile を使う
+    if (typeof window.stune.getPathForFile !== 'function') {
+      showError('このバージョンではドラッグ&ドロップを利用できません。「Add Music Folder」から追加してください。');
+      return;
+    }
+
+    const { paths, failedNames } = resolveDroppedPaths(files, (f) =>
+      window.stune.getPathForFile(f)
+    );
+
+    if (paths.length === 0) {
+      showError(describeFailedDrop(failedNames));
+      return;
+    }
+    if (failedNames.length > 0) {
+      showError(describeFailedDrop(failedNames));
+    }
 
     setIsScanning(true);
     try {

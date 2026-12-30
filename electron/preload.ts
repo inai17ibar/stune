@@ -1,6 +1,18 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
 contextBridge.exposeInMainWorld('stune', {
+  // Drag & Drop
+  // Electron 32 で DOM の File.path が削除されたため、ドロップされた File の
+  // 絶対パスは webUtils.getPathForFile() でしか取得できない（main process 不要）。
+  // 取得できない場合は空文字を返し、呼び出し側（Sidebar）でユーザーに通知する。
+  getPathForFile: (file: File): string => {
+    try {
+      return webUtils.getPathForFile(file) || '';
+    } catch {
+      return '';
+    }
+  },
+
   // Library
   selectLibraryFolder: () => ipcRenderer.invoke('select-library-folder'),
 
